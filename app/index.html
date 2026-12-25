@@ -14,13 +14,17 @@
     * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
     body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif; background:var(--bg); color:var(--ink);
            display:flex; flex-direction:column; min-height:100dvh; padding:env(safe-area-inset-top) 16px env(safe-area-inset-bottom); }
+    .wrap { width:100%; max-width:920px; margin:0 auto; display:flex; flex-direction:column; flex:1; }
     header { display:flex; align-items:center; justify-content:space-between; padding:12px 0; }
     h1 { font-size:18px; margin:0; font-weight:600; letter-spacing:-0.01em; }
     .seg { display:inline-flex; background:var(--card); border-radius:10px; padding:3px; gap:2px; }
     .seg button { border:0; background:transparent; color:var(--muted); padding:6px 12px; border-radius:8px; font-size:13px; font-weight:600; }
     .seg button.active { background:var(--accent); color:#042f2e; }
-    .stage { position:relative; width:100%; aspect-ratio:3/4; max-height:54dvh; background:#000; border-radius:18px; overflow:hidden; }
-    video { width:100%; height:100%; object-fit:cover; transform:scaleX(-1); }
+    .stage { position:relative; width:100%; aspect-ratio:3/4; max-height:54dvh; background:#000; border-radius:18px; overflow:hidden; margin:0 auto; }
+    @media (min-width: 768px) {
+      .stage { aspect-ratio:16/9; max-height:56dvh; width:auto; max-width:100%; }
+    }
+    video { width:100%; height:100%; object-fit:contain; transform:scaleX(-1); background:#000; }
     video.rear { transform:none; }
     .badge { position:absolute; top:12px; left:12px; background:rgba(0,0,0,.6); backdrop-filter:blur(8px); padding:6px 10px; border-radius:999px; font-size:12px; font-weight:600; }
     .flip { position:absolute; top:12px; right:12px; background:rgba(0,0,0,.6); color:#fff; border:0; border-radius:999px; padding:8px 12px; font-size:13px; }
@@ -40,6 +44,7 @@
   </style>
 </head>
 <body>
+<div class="wrap">
   <header>
     <h1>Sign → Speech</h1>
     <div class="seg" role="tablist">
@@ -70,6 +75,7 @@
     <button class="icon-btn" onclick="toggleSpeak()" id="speak-btn">Mute</button>
     <button class="icon-btn" onclick="speakLast()">Replay</button>
   </div>
+</div>
 
 <script>
 let mode = 'nzsl', facing = 'user', stream = null, recorder = null, chunks = [], recording = false, autoSpeak = true, lastText = '';
@@ -151,8 +157,14 @@ async function startCam() {
   const v = document.getElementById('cam');
   v.classList.toggle('rear', facing === 'environment');
   try {
+    const isDesktop = window.innerWidth >= 768;
     stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: facing, width: { ideal: 720 }, height: { ideal: 960 }, frameRate: { ideal: 15, max: 30 } },
+      video: {
+        facingMode: facing,
+        width: { ideal: isDesktop ? 1280 : 720 },
+        height: { ideal: isDesktop ? 720 : 960 },
+        frameRate: { ideal: 15, max: 30 }
+      },
       audio: false
     });
     v.srcObject = stream;
