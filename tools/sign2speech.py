@@ -11,7 +11,6 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT / "shubert-demo"), str(ROOT / "vendor/fairseq-0.12.2")]
 import numpy as np
 import torch
-from pick import pick
 
 _load = torch.load
 def _safe_load(*a, **k):  # downloaded pickles: tensors only, never run embedded code
