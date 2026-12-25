@@ -26,6 +26,8 @@ FILES = [
 ]
 
 FAIRSEQ_URL = "https://files.pythonhosted.org/packages/source/f/fairseq/fairseq-0.12.2.tar.gz"
+RELEASE_BASE = "https://github.com/Trendiisales/SmartASL/releases/download/v1.0-checkpoints"
+FINETUNED = ROOT / "finetuned"
 
 
 def download(url: str, dest: Path):
@@ -53,7 +55,20 @@ def main():
     else:
         print("2/2 fairseq-0.12.2 already present.")
 
-    print("Done! All base weights and dependencies are ready.")
+    print("3/3 Downloading SmartASL fine-tuned NZSL & ASL checkpoints (~2.5 GB total)...")
+    FINETUNED.mkdir(parents=True, exist_ok=True)
+    for name in ("checkpoint-nzsl", "checkpoint-asl"):
+        if (FINETUNED / name / "pytorch_model.bin").exists():
+            print(f"  [skip] finetuned/{name} (already exists)")
+            continue
+        tar_path = FINETUNED / f"{name}.tar"
+        download(f"{RELEASE_BASE}/{name}.tar", tar_path)
+        print(f"  [unpack] finetuned/{name} ...")
+        with tarfile.open(tar_path, "r:") as tf:
+            tf.extractall(FINETUNED)
+        tar_path.unlink(missing_ok=True)
+
+    print("Done! All base + fine-tuned NZSL/ASL weights and dependencies are ready.")
 
 
 if __name__ == "__main__":
