@@ -46,6 +46,16 @@ def service_worker():
     )
 
 
+@app.get("/icon-512.png")
+def icon_512():
+    return Response((Path(__file__).parent / "icon-512.png").read_bytes(), media_type="image/png")
+
+
+@app.get("/icon-180.png")
+def icon_180():
+    return Response((Path(__file__).parent / "icon-180.png").read_bytes(), media_type="image/png")
+
+
 @app.get("/install", response_class=HTMLResponse)
 def install_page():
     return (Path(__file__).parent / "install.html").read_text(encoding="utf-8")
@@ -53,11 +63,12 @@ def install_page():
 
 @app.get("/install/iphone.mobileconfig")
 def iphone_mobileconfig(request: Request):
+    import base64
     base_url = str(request.base_url).rstrip("/")
-    # Respect reverse proxy scheme (Cloudflare Tunnel / Tailscale HTTPS)
     proto = request.headers.get("x-forwarded-proto")
     if proto == "https" and base_url.startswith("http://"):
         base_url = "https://" + base_url[len("http://"):]
+    icon_b64 = base64.b64encode((Path(__file__).parent / "icon-180.png").read_bytes()).decode("ascii")
     xml = f"""<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -67,6 +78,8 @@ def iphone_mobileconfig(request: Request):
     <dict>
       <key>FullScreen</key>
       <true/>
+      <key>Icon</key>
+      <data>{icon_b64}</data>
       <key>IsRemovable</key>
       <true/>
       <key>Label</key>
