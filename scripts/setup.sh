@@ -24,7 +24,7 @@ $PIP 'numpy>=1.24,<2' 'torch>=2.2,<2.5' 'torchvision>=0.17,<0.20' \
      eva-decord opencv-python-headless scipy einops sacrebleu pillow tqdm \
      fastapi uvicorn python-multipart
 
-.venv/bin/python -m pip install -q --no-deps 'omegaconf==2.0.6' 'hydra-core==1.0.7' 'antlr4-python3-runtime==4.8' bitarray PyYAML regex
+$PIP --no-deps 'omegaconf==2.0.6' 'hydra-core==1.0.7' 'antlr4-python3-runtime==4.8' bitarray PyYAML regex
 
 echo "Downloading SHuBERT MIT base weights + fairseq source..."
 .venv/bin/python tools/download_weights.py
