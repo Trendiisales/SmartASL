@@ -1,0 +1,82 @@
+{
+  "stage1_asl": {
+    "before": {
+      "bleu": 6.3,
+      "chrf": 36.16,
+      "n": 20,
+      "samples": [
+        [
+          "\"We now have 4-month-old mice that are non-diabetic that used to be diabetic,\" he added.",
+          "In addition, they have a mice age for five months and now have no diabetes, but now they have no diabetes."
+        ],
+        [
+          "Dr. Ehud Ur, professor of medicine at Dalhousie University in Halifax, Nova Scotia and chair of the clinical and scientific division of the Canadian Diabetes Association cautioned that the research is still in its early days.",
+          "Dr. Expud is a professor of medicine at Dalporite University in Halifax, Nova Scotia, and Capital Clinical Clinical Sciences Division, the Canadian Good Lumber Association, is still touching "
+        ],
+        [
+          "Like some other experts, he is skeptical about whether diabetes can be cured, noting that these findings have no relevance to people who already have Type 1 diabetes.",
+          "Some experts have been wondering if there could be a sign for solution and there is no research that there is a connection between a person with a Type I diabetes."
+        ]
+      ]
+    },
+    "after": {
+      "bleu": 7.38,
+      "chrf": 38.02,
+      "n": 20,
+      "samples": [
+        [
+          "\"We now have 4-month-old mice that are non-diabetic that used to be diabetic,\" he added.",
+          "He added that they may have a five-month-old mouse with no diabetes in the past."
+        ],
+        [
+          "Dr. Ehud Ur, professor of medicine at Dalhousie University in Halifax, Nova Scotia and chair of the clinical and scientific division of the Canadian Diabetes Association cautioned that the research is still in its early days.",
+          "Dr. Exhud of Ur, a professor of medicine at Dalporie University in Halffax, Nova Scotia, as well as the Capital Clinical Clinical Sciences Division, the Canadian Good Liberal Association of M"
+        ],
+        [
+          "Like some other experts, he is skeptical about whether diabetes can be cured, noting that these findings have no relevance to people who already have Type 1 diabetes.",
+          "Meanwhile, some experts wonder if there could be a sign of solution and there was no research and there was no relationship between a person with a Type I diabetes."
+        ]
+      ]
+    }
+  },
+  "stage2_nzsl": {
+    "before": {
+      "bleu": 1.3,
+      "chrf": 21.35,
+      "n": 20,
+      "samples": [
+        [
+          "He lusted after that woman with the nice figure.",
+          "Think of the costumes here."
+        ],
+        [
+          "If the king dies, the title will pass to the oldest son.",
+          "If the underdeer dies, then the next day the deer will go to Baltimore."
+        ],
+        [
+          "The road was rough and there were stones on it. Father drove carefully.",
+          "Those troubles were jumped and the Valley was lately driven."
+        ]
+      ]
+    },
+    "after": {
+      "bleu": 6.61,
+      "chrf": 27.91,
+      "n": 20,
+      "samples": [
+        [
+          "He lusted after that woman with the nice figure.",
+          "He has a great woman here."
+        ],
+        [
+          "If the king dies, the title will pass to the oldest son.",
+          "If the devil dies, then go ahead and go overseas."
+        ],
+        [
+          "The road was rough and there were stones on it. Father drove carefully.",
+          "When we thought of the traffic, the parents were driving."
+        ]
+      ]
+    }
+  }
+}

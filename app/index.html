@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <link rel="manifest" href="/manifest.json">
+  <title>SmartASL — NZSL / ASL Sign to Speech</title>
+  <style>
+    :root { --bg:#0b0d12; --card:#151923; --ink:#f4f6fb; --muted:#9aa3b2; --accent:#2dd4bf; --rec:#ef4444; }
+    * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+    body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif; background:var(--bg); color:var(--ink);
+           display:flex; flex-direction:column; min-height:100dvh; padding:env(safe-area-inset-top) 16px env(safe-area-inset-bottom); }
+    header { display:flex; align-items:center; justify-content:space-between; padding:12px 0; }
+    h1 { font-size:18px; margin:0; font-weight:600; letter-spacing:-0.01em; }
+    .seg { display:inline-flex; background:var(--card); border-radius:10px; padding:3px; gap:2px; }
+    .seg button { border:0; background:transparent; color:var(--muted); padding:6px 12px; border-radius:8px; font-size:13px; font-weight:600; }
+    .seg button.active { background:var(--accent); color:#042f2e; }
+    .stage { position:relative; width:100%; aspect-ratio:3/4; max-height:54dvh; background:#000; border-radius:18px; overflow:hidden; }
+    video { width:100%; height:100%; object-fit:cover; transform:scaleX(-1); }
+    video.rear { transform:none; }
+    .badge { position:absolute; top:12px; left:12px; background:rgba(0,0,0,.6); backdrop-filter:blur(8px); padding:6px 10px; border-radius:999px; font-size:12px; font-weight:600; }
+    .flip { position:absolute; top:12px; right:12px; background:rgba(0,0,0,.6); color:#fff; border:0; border-radius:999px; padding:8px 12px; font-size:13px; }
+    .out { margin-top:14px; background:var(--card); border-radius:16px; padding:14px 16px; min-height:88px; display:flex; flex-direction:column; justify-content:space-between; }
+    .out-text { font-size:18px; line-height:1.35; font-weight:500; }
+    .out-meta { font-size:12px; color:var(--muted); margin-top:8px; display:flex; justify-content:space-between; }
+    .controls { margin-top:auto; padding:16px 0 12px; display:flex; align-items:center; justify-content:center; gap:16px; }
+    .rec-btn { width:76px; height:76px; border-radius:50%; border:4px solid #fff; background:var(--rec); color:#fff; font-weight:700; font-size:13px;
+               display:flex; align-items:center; justify-content:center; transition:transform .12s; }
+    .rec-btn.recording { transform:scale(0.92); background:#b91c1c; border-color:#fca5a5; }
+    .rec-btn:disabled { opacity:.45; }
+    .icon-btn { background:var(--card); color:var(--ink); border:0; border-radius:12px; padding:12px 14px; font-size:14px; font-weight:600; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Sign → Speech</h1>
+    <div class="seg" role="tablist">
+      <button id="m-nzsl" class="active" onclick="setMode('nzsl')">NZSL</button>
+      <button id="m-asl" onclick="setMode('asl')">ASL</button>
+    </div>
+  </header>
+
+  <div class="stage">
+    <video id="cam" autoplay playsinline muted></video>
+    <div class="badge" id="status">Ready</div>
+    <button class="flip" onclick="flipCam()">Flip</button>
+  </div>
+
+  <div class="out">
+    <div class="out-text" id="result">Tap Record, sign a sentence, then tap Stop.</div>
+    <div class="out-meta"><span id="timing">—</span><span id="speak-state">Speech: On</span></div>
+  </div>
+
+  <div class="controls">
+    <button class="icon-btn" onclick="toggleSpeak()" id="speak-btn">Mute</button>
+    <button class="rec-btn" id="rec-btn" onclick="toggleRec()">REC</button>
+    <button class="icon-btn" onclick="speakLast()">Replay</button>
+  </div>
+
+<script>
+let mode = 'nzsl', facing = 'user', stream = null, recorder = null, chunks = [], recording = false, autoSpeak = true, lastText = '';
+
+function setMode(m) {
+  mode = m;
+  document.getElementById('m-nzsl').classList.toggle('active', m === 'nzsl');
+  document.getElementById('m-asl').classList.toggle('active', m === 'asl');
+}
+
+function toggleSpeak() {
+  autoSpeak = !autoSpeak;
+  document.getElementById('speak-btn').textContent = autoSpeak ? 'Mute' : 'Unmute';
+  document.getElementById('speak-state').textContent = 'Speech: ' + (autoSpeak ? 'On' : 'Off');
+}
+
+function speakLast() {
+  if (!lastText || !('speechSynthesis' in window)) return;
+  window.speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(lastText);
+  u.lang = mode === 'nzsl' ? 'en-NZ' : 'en-US';
+  window.speechSynthesis.speak(u);
+}
+
+async function startCam() {
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  const v = document.getElementById('cam');
+  v.classList.toggle('rear', facing === 'environment');
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: facing, width: { ideal: 720 }, height: { ideal: 960 }, frameRate: { ideal: 15, max: 30 } },
+      audio: false
+    });
+    v.srcObject = stream;
+    document.getElementById('status').textContent = 'Camera ready';
+  } catch (e) {
+    document.getElementById('status').textContent = 'Camera blocked (HTTPS needed on iPhone)';
+    document.getElementById('result').textContent = 'Camera error: ' + e.message;
+  }
+}
+
+function flipCam() { facing = facing === 'user' ? 'environment' : 'user'; startCam(); }
+
+function toggleRec() {
+  if (!stream) return startCam();
+  const btn = document.getElementById('rec-btn');
+  if (!recording) {
+    chunks = [];
+    const mime = MediaRecorder.isTypeSupported('video/mp4') ? 'video/mp4' : 'video/webm';
+    recorder = new MediaRecorder(stream, { mimeType: mime });
+    recorder.ondataavailable = e => { if (e.data.size > 0) chunks.push(e.data); };
+    recorder.onstop = sendClip;
+    recorder.start();
+    recording = true;
+    btn.classList.add('recording');
+    btn.textContent = 'STOP';
+    document.getElementById('status').textContent = 'Recording (' + mode.toUpperCase() + ')…';
+  } else {
+    recording = false;
+    btn.classList.remove('recording');
+    btn.textContent = 'REC';
+    btn.disabled = true;
+    document.getElementById('status').textContent = 'Translating…';
+    recorder.stop();
+  }
+}
+
+async function sendClip() {
+  const btn = document.getElementById('rec-btn');
+  try {
+    const mime = chunks[0]?.type || 'video/mp4';
+    const ext = mime.includes('webm') ? 'webm' : 'mp4';
+    const fd = new FormData();
+    fd.append('video', new Blob(chunks, { type: mime }), 'sign.' + ext);
+    fd.append('checkpoint', mode);
+    const r = await fetch('/api/translate', { method: 'POST', body: fd });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || 'Server error');
+    lastText = j.text || '(no text)';
+    document.getElementById('result').textContent = lastText;
+    document.getElementById('timing').textContent = `${j.checkpoint.toUpperCase()} · ${j.timings.total}s`;
+    document.getElementById('status').textContent = 'Done';
+    if (autoSpeak) speakLast();
+  } catch (e) {
+    document.getElementById('status').textContent = 'Error';
+    document.getElementById('result').textContent = e.message;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+startCam();
+</script>
+</body>
+</html>

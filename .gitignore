@@ -1,0 +1,32 @@
+# Python & virtualenvs
+.venv/
+__pycache__/
+*.pyc
+.torch/
+
+# Large model weights & datasets (downloaded via tools/download_weights.py)
+shubert-weights/
+finetuned/checkpoint-*/
+fleurs-asl/
+nzsl-sentences/
+nzsl-dict/
+features/
+samples/
+results/
+vendor/
+*.bin
+*.pt
+*.pth
+*.safetensors
+*.task
+*.mp4
+*.webm
+*.aiff
+*.wav
+*.npz
+*.zip
+*.tar.gz
+
+# OS
+.DS_Store
+._*
