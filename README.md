@@ -64,11 +64,13 @@ Install [`cloudflared`](https://developers.cloudflare.com/cloudflare-one/connect
 It prints a public HTTPS URL like `https://something-random.trycloudflare.com`.
 *(Alternative: use [Tailscale Serve](https://tailscale.com/kb/1242/tailscale-serve) for a private HTTPS URL on your own devices only.)*
 
-### Step 2: Install on your iPhone
-1. Open that **`https://...`** URL in **Safari** on your iPhone.
-2. Tap the **Share** button (square with up-arrow at the bottom of Safari).
-3. Scroll down and tap **Add to Home Screen** → **Add**.
-4. Open **SmartASL** from your iPhone Home Screen — it launches full-screen like a native app.
+### Step 2: Install on your iPhone (one-tap install file)
+1. Open **`https://<your-url>/install`** on your iPhone in **Safari**.
+2. Tap **Download iPhone Install File** (`SmartASL.mobileconfig`) → tap **Allow**.
+3. Open **Settings → Profile Downloaded → Install**.
+4. **SmartASL** appears directly on your iPhone Home Screen as a full-screen app.
+
+*(Manual alternative: open `https://<your-url>/` in Safari → tap Share → Add to Home Screen.)*
 
 ### Step 3: Sign & Speak on iPhone
 1. Tap **Allow** when iOS asks for Camera permission.

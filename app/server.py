@@ -9,8 +9,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "shubert-demo"), str(ROOT / "vendor/fairseq-0.12.2")]
 
-from fastapi import FastAPI, File, Form, UploadFile
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi import FastAPI, File, Form, Request, UploadFile
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 import uvicorn
 
 from sign2speech import Translator, DEV
@@ -36,6 +36,83 @@ def index():
 def manifest():
     import json
     return JSONResponse(json.loads((Path(__file__).parent / "manifest.json").read_text(encoding="utf-8")))
+
+
+@app.get("/sw.js")
+def service_worker():
+    return Response(
+        (Path(__file__).parent / "sw.js").read_text(encoding="utf-8"),
+        media_type="application/javascript",
+    )
+
+
+@app.get("/install", response_class=HTMLResponse)
+def install_page():
+    return (Path(__file__).parent / "install.html").read_text(encoding="utf-8")
+
+
+@app.get("/install/iphone.mobileconfig")
+def iphone_mobileconfig(request: Request):
+    base_url = str(request.base_url).rstrip("/")
+    # Respect reverse proxy scheme (Cloudflare Tunnel / Tailscale HTTPS)
+    proto = request.headers.get("x-forwarded-proto")
+    if proto == "https" and base_url.startswith("http://"):
+        base_url = "https://" + base_url[len("http://"):]
+    xml = f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>PayloadContent</key>
+  <array>
+    <dict>
+      <key>FullScreen</key>
+      <true/>
+      <key>IsRemovable</key>
+      <true/>
+      <key>Label</key>
+      <string>SmartASL</string>
+      <key>PayloadDescription</key>
+      <string>Adds SmartASL (NZSL &amp; ASL Sign-to-Speech) to your iPhone Home Screen.</string>
+      <key>PayloadDisplayName</key>
+      <string>SmartASL</string>
+      <key>PayloadIdentifier</key>
+      <string>com.trendiisales.smartasl.webclip</string>
+      <key>PayloadType</key>
+      <string>com.apple.webClip.managed</string>
+      <key>PayloadUUID</key>
+      <string>7B3A9E21-4F12-4A8D-9C6E-112233445566</string>
+      <key>PayloadVersion</key>
+      <integer>1</integer>
+      <key>Precomposed</key>
+      <true/>
+      <key>URL</key>
+      <string>{base_url}/</string>
+    </dict>
+  </array>
+  <key>PayloadDescription</key>
+  <string>Installs the SmartASL Sign Language to Speech web app on your iPhone Home Screen.</string>
+  <key>PayloadDisplayName</key>
+  <string>SmartASL</string>
+  <key>PayloadIdentifier</key>
+  <string>com.trendiisales.smartasl.profile</string>
+  <key>PayloadOrganization</key>
+  <string>SmartASL</string>
+  <key>PayloadRemovalDisallowed</key>
+  <false/>
+  <key>PayloadType</key>
+  <string>Configuration</string>
+  <key>PayloadUUID</key>
+  <string>8C4B0F32-5A23-4B9E-8D7F-665544332211</string>
+  <key>PayloadVersion</key>
+  <integer>1</integer>
+</dict>
+</plist>
+"""
+    return Response(
+        content=xml,
+        media_type="application/x-apple-aspen-config",
+        headers={"Content-Disposition": 'attachment; filename="SmartASL.mobileconfig"'},
+    )
 
 
 @app.get("/api/health")

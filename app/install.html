@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <link rel="manifest" href="/manifest.json">
+  <title>Install SmartASL</title>
+  <style>
+    :root { --bg:#0b0d12; --card:#151923; --ink:#f4f6fb; --muted:#9aa3b2; --accent:#2dd4bf; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif; background:var(--bg); color:var(--ink);
+           min-height:100dvh; display:flex; align-items:center; justify-content:center; padding:24px; }
+    .card { width:100%; max-width:420px; background:var(--card); border-radius:22px; padding:28px 24px; text-align:center; }
+    .logo { width:68px; height:68px; border-radius:18px; background:linear-gradient(135deg,#2dd4bf,#0ea5e9);
+            margin:0 auto 16px; display:flex; align-items:center; justify-content:center; font-size:32px; font-weight:800; color:#042f2e; }
+    h1 { margin:0 0 8px; font-size:24px; }
+    p { margin:0 0 22px; color:var(--muted); font-size:15px; line-height:1.45; }
+    .btn { display:block; width:100%; border:0; border-radius:14px; padding:16px; font-size:16px; font-weight:700;
+           text-decoration:none; cursor:pointer; background:var(--accent); color:#042f2e; margin-bottom:12px; }
+    .btn.secondary { background:#232938; color:var(--ink); font-weight:600; }
+    .steps { text-align:left; background:#0f131c; border-radius:14px; padding:14px 16px; font-size:14px; color:var(--muted); line-height:1.5; margin-top:14px; }
+    .steps b { color:var(--ink); }
+    .hidden { display:none; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="logo">🤟</div>
+    <h1>Install SmartASL</h1>
+    <p>Sign Language (NZSL &amp; ASL) to English text and speech.</p>
+
+    <div id="ios-box" class="hidden">
+      <a class="btn" href="/install/iphone.mobileconfig">Download iPhone Install File</a>
+      <a class="btn secondary" href="/">Open in Safari Now</a>
+      <div class="steps">
+        <b>After tapping Download:</b><br>
+        1. Tap <b>Allow</b> to download the profile.<br>
+        2. Open <b>Settings → Profile Downloaded → Install</b>.<br>
+        3. SmartASL appears on your Home Screen.
+      </div>
+    </div>
+
+    <div id="android-box" class="hidden">
+      <button class="btn" id="android-install-btn">Install SmartASL App</button>
+      <a class="btn secondary" href="/">Open in Chrome Now</a>
+      <div class="steps" id="android-fallback">
+        If the button doesn't prompt automatically, tap Chrome's <b>⋮ menu → Install app</b>.
+      </div>
+    </div>
+
+    <div id="desktop-box" class="hidden">
+      <a class="btn" href="/">Open SmartASL</a>
+      <a class="btn secondary" href="/install/iphone.mobileconfig">Download iPhone Install File (.mobileconfig)</a>
+      <div class="steps">
+        Open this page on your <b>iPhone</b> or <b>Android</b> phone to install it directly to your Home Screen.
+      </div>
+    </div>
+  </div>
+
+<script>
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('/sw.js').catch(() => {});
+}
+
+const ua = navigator.userAgent || '';
+const isIOS = /iPhone|iPad|iPod/i.test(ua);
+const isAndroid = /Android/i.test(ua);
+
+if (isIOS) {
+  document.getElementById('ios-box').classList.remove('hidden');
+} else if (isAndroid) {
+  document.getElementById('android-box').classList.remove('hidden');
+} else {
+  document.getElementById('desktop-box').classList.remove('hidden');
+}
+
+let deferredPrompt = null;
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  deferredPrompt = e;
+});
+
+const androidBtn = document.getElementById('android-install-btn');
+if (androidBtn) {
+  androidBtn.addEventListener('click', async () => {
+    if (deferredPrompt) {
+      deferredPrompt.prompt();
+      await deferredPrompt.userChoice;
+      deferredPrompt = null;
+    } else {
+      window.location.href = '/';
+    }
+  });
+}
+</script>
+</body>
+</html>
