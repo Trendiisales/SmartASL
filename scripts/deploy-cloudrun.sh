@@ -26,7 +26,7 @@ gcloud run deploy "$SERVICE" \
   --gpu-type nvidia-l4 \
   --no-gpu-zonal-redundancy \
   --min-instances 0 \
-  --max-instances 2 \
+  --max-instances 1 \
   --timeout 300
 
 URL=$(gcloud run services describe "$SERVICE" --project "$PROJECT" --region "$REGION" --format='value(status.url)')
