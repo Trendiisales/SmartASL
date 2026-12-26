@@ -55,10 +55,14 @@
     .recents { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:12px; }
     .chip { background:#232938; color:#fff; border:0; border-radius:999px; padding:6px 12px; font-size:13px; font-weight:600; }
     .chip.online { background:#065f46; border:1px solid #10b981; }
-    .ring-banner { position:fixed; top:calc(env(safe-area-inset-top) + 12px); left:16px; right:16px; max-width:440px; margin:0 auto;
-                   background:#0f1d33; border:2px solid #2dd4bf; border-radius:18px; padding:16px; z-index:90; display:none;
-                   box-shadow:0 12px 32px rgba(0,0,0,.7); }
-    .ring-banner.open { display:block; }
+    .ring-banner { position:fixed; inset:0; background:rgba(4,12,24,.94); z-index:95; display:none;
+                   flex-direction:column; align-items:center; justify-content:center; padding:28px; text-align:center;
+                   animation:ringFlash 0.9s infinite alternate; }
+    .ring-banner.open { display:flex; }
+    @keyframes ringFlash {
+      from { background:rgba(4,12,24,.95); box-shadow:inset 0 0 0 6px #2dd4bf; }
+      to { background:rgba(13,42,58,.96); box-shadow:inset 0 0 0 14px #2dd4bf; }
+    }
   </style>
 </head>
 <body>
@@ -118,6 +122,7 @@
       <button class="m-btn accent" onclick="ringUser()">Ring Now</button>
       <button class="m-btn primary" onclick="textAndCall()">Text Link</button>
     </div>
+    <button class="m-btn ghost" id="push-btn" style="width:100%;margin-top:8px;" onclick="enableCallAlerts()">Enable Phone Vibration / Call Alerts</button>
   </div>
 </div>
 
@@ -318,7 +323,68 @@ async function sendAutoBatch(batch) {
   }
 }
 
-let lobbyWS = null, lobbyReconnectTimer = null, onlineUsers = [], incomingCall = null;
+let lobbyWS = null, lobbyReconnectTimer = null, ringVibeTimer = null, onlineUsers = [], incomingCall = null;
+function startRingFeedback() {
+  stopRingFeedback();
+  const pulse = () => {
+    if (navigator.vibrate) navigator.vibrate([400, 150, 400]);
+    try {
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine'; osc.frequency.value = 660;
+      gain.gain.value = 0.08;
+      osc.connect(gain); gain.connect(ctx.destination);
+      osc.start(); osc.stop(ctx.currentTime + 0.25);
+    } catch (_) {}
+  };
+  pulse();
+  ringVibeTimer = setInterval(pulse, 1400);
+}
+function stopRingFeedback() {
+  if (ringVibeTimer) { clearInterval(ringVibeTimer); ringVibeTimer = null; }
+  if (navigator.vibrate) navigator.vibrate(0);
+}
+function urlBase64ToUint8Array(base64String) {
+  const padding = '='.repeat((4 - base64String.length % 4) % 4);
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const raw = atob(base64);
+  return Uint8Array.from([...raw].map(c => c.charCodeAt(0)));
+}
+async function registerPushSubscription(interactive) {
+  const btn = document.getElementById('push-btn');
+  if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
+    if (interactive && btn) btn.textContent = 'Add to Home Screen for iPhone alerts';
+    return;
+  }
+  try {
+    const reg = await navigator.serviceWorker.register('/sw.js');
+    if (interactive && Notification.permission === 'default') {
+      const perm = await Notification.requestPermission();
+      if (perm !== 'granted') { if (btn) btn.textContent = 'Alerts blocked in browser settings'; return; }
+    }
+    if (Notification.permission !== 'granted') return;
+    const pkRes = await fetch('/api/push/public-key');
+    const pk = await pkRes.json();
+    if (!pk.enabled || !pk.publicKey) return;
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) {
+      sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(pk.publicKey),
+      });
+    }
+    await fetch('/api/push/subscribe', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: getMyName(), subscription: sub.toJSON() }),
+    });
+    if (btn) btn.textContent = '✓ Call Alerts Enabled';
+  } catch (e) {
+    if (interactive && btn) btn.textContent = 'Alert setup error: ' + e.message;
+  }
+}
+function enableCallAlerts() { registerPushSubscription(true); }
 function getMyName() {
   let n = localStorage.getItem('smartasl_myname');
   if (!n) { n = 'user-' + Math.floor(100 + Math.random() * 900); localStorage.setItem('smartasl_myname', n); }
@@ -348,7 +414,7 @@ function connectLobby() {
       incomingCall = m;
       document.getElementById('ring-from').textContent = `${m.from} is calling you…`;
       document.getElementById('ring-banner').classList.add('open');
-      if (navigator.vibrate) navigator.vibrate([300, 150, 300]);
+      startRingFeedback();
     } else if (m.type === 'accept' && m.room) {
       window.location.href = `/call/${encodeURIComponent(m.room)}`;
     } else if (m.type === 'decline') {
@@ -357,6 +423,7 @@ function connectLobby() {
   };
 }
 function acceptIncoming() {
+  stopRingFeedback();
   if (!incomingCall) return;
   const { from, room } = incomingCall;
   document.getElementById('ring-banner').classList.remove('open');
@@ -366,6 +433,7 @@ function acceptIncoming() {
   window.location.href = `/call/${encodeURIComponent(room)}`;
 }
 function declineIncoming() {
+  stopRingFeedback();
   if (incomingCall && lobbyWS && lobbyWS.readyState === WebSocket.OPEN) {
     lobbyWS.send(JSON.stringify({ type: 'decline', to: incomingCall.from }));
   }
@@ -415,6 +483,11 @@ function ringUser() {
   if (lobbyWS && lobbyWS.readyState === WebSocket.OPEN) {
     lobbyWS.send(JSON.stringify({ type: 'ring', to: target.toLowerCase(), room }));
   }
+  fetch('/api/push/ring', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ to: target.toLowerCase(), from: getMyName(), room }),
+  }).catch(() => {});
   closeCallModal();
   document.getElementById('status').textContent = `Ringing ${target}…`;
   setTimeout(() => { window.location.href = `/call/${encodeURIComponent(room)}`; }, 1200);
@@ -431,6 +504,7 @@ function textAndCall() {
 }
 
 connectLobby();
+registerPushSubscription(false);
 startCam();
 </script>
 </body>

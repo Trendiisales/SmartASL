@@ -20,7 +20,39 @@ _lock = threading.Lock()
 _translators = {}
 _rooms: dict[str, set[WebSocket]] = {}
 _lobby: dict[str, WebSocket] = {}
+_push_subs: dict[str, dict] = {}
 _default_ckpt = os.environ.get("SIGN_CHECKPOINT", "nzsl")
+_vapid_public = os.environ.get("VAPID_PUBLIC_KEY", "").strip()
+_vapid_private = os.environ.get("VAPID_PRIVATE_KEY", "").strip()
+_vapid_subject = os.environ.get("VAPID_SUBJECT", "mailto:support@trendi.nz")
+
+
+def _send_web_push(target: str, caller: str, room: str) -> bool:
+    sub = _push_subs.get(target.strip().lower())
+    if not sub or not _vapid_private:
+        return False
+
+    def _run():
+        try:
+            import json
+            from pywebpush import webpush
+            payload = json.dumps({
+                "title": f"SmartASL Call from {caller}",
+                "body": "Tap to join video call & live signing",
+                "url": f"/call/{room}",
+            })
+            webpush(
+                subscription_info=sub,
+                data=payload,
+                vapid_private_key=_vapid_private,
+                vapid_claims={"sub": _vapid_subject},
+                ttl=60,
+            )
+        except Exception as e:
+            print(f"WebPush error for {target}: {e}", flush=True)
+
+    threading.Thread(target=_run, daemon=True).start()
+    return True
 
 
 def get_translator(ckpt: str) -> Translator:
@@ -88,11 +120,14 @@ async def lobby_ws(ws: WebSocket, username: str):
             msg = await ws.receive_json()
             t = msg.get("type")
             target = (msg.get("to") or "").strip().lower()
-            if t in ("ring", "accept", "decline") and target in _lobby:
-                try:
-                    await _lobby[target].send_json({**msg, "from": key})
-                except Exception:
-                    _lobby.pop(target, None)
+            if t in ("ring", "accept", "decline"):
+                if t == "ring" and target:
+                    _send_web_push(target, key, msg.get("room") or key)
+                if target in _lobby:
+                    try:
+                        await _lobby[target].send_json({**msg, "from": key})
+                    except Exception:
+                        _lobby.pop(target, None)
     except WebSocketDisconnect:
         if _lobby.get(key) is ws:
             _lobby.pop(key, None)
@@ -199,6 +234,32 @@ def iphone_mobileconfig(request: Request):
         media_type="application/x-apple-aspen-config",
         headers={"Content-Disposition": 'attachment; filename="SmartASL.mobileconfig"'},
     )
+
+
+@app.get("/api/push/public-key")
+def push_public_key():
+    return {"publicKey": _vapid_public, "enabled": bool(_vapid_public and _vapid_private)}
+
+
+@app.post("/api/push/subscribe")
+async def push_subscribe(request: Request):
+    body = await request.json()
+    user = (body.get("username") or "").strip().lower()
+    sub = body.get("subscription")
+    if not user or not isinstance(sub, dict):
+        return JSONResponse({"error": "missing username or subscription"}, status_code=400)
+    _push_subs[user] = sub
+    return {"ok": True, "username": user}
+
+
+@app.post("/api/push/ring")
+async def push_ring(request: Request):
+    body = await request.json()
+    target = (body.get("to") or "").strip().lower()
+    caller = (body.get("from") or "Someone").strip()
+    room = (body.get("room") or target or "call").strip()
+    sent = _send_web_push(target, caller, room) if target else False
+    return {"ok": True, "push_sent": sent}
 
 
 @app.get("/api/health")

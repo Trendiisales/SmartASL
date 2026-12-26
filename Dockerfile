@@ -25,6 +25,9 @@ RUN pip install --no-cache-dir \
 COPY tools/download_weights.py /app/tools/download_weights.py
 RUN python3 /app/tools/download_weights.py
 
+# 2b. Web Push dependency (for lock-screen incoming call vibration/alerts)
+RUN pip install --no-cache-dir pywebpush
+
 # 3. App code layer (fast rebuilds when UI/server changes)
 COPY . /app
 
