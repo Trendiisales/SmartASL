@@ -325,7 +325,7 @@ async def translate_frames(
         stack = np.stack(imgs, axis=0)
         with _lock:
             tr = get_translator(checkpoint)
-            text, timings = tr.translate_frames(stack, fps=12.0)
+            text, timings = tr.translate_frames(stack, fps=15.0)
         return {"text": text, "timings": timings, "checkpoint": checkpoint}
     except Exception as e:
         return JSONResponse({"error": str(e)}, status_code=500)

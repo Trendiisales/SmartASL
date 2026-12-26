@@ -261,7 +261,7 @@ function grabAutoFrame(videoEl) {
   const h = Math.round(w * (videoEl.videoHeight / videoEl.videoWidth));
   if (recCanvas.width !== w || recCanvas.height !== h) { recCanvas.width = w; recCanvas.height = h; }
   recCtx.drawImage(videoEl, 0, 0, w, h);
-  recCanvas.toBlob(b => { if (b && autoFrames.length < 60) autoFrames.push(b); }, 'image/jpeg', 0.72);
+  recCanvas.toBlob(b => { if (b && autoFrames.length < 75) autoFrames.push(b); }, 'image/jpeg', 0.72);
 }
 
 setInterval(() => {
@@ -282,7 +282,7 @@ setInterval(() => {
     grabAutoFrame(v);
     const idleMs = now - lastMotionAt;
     const durMs = now - signStartedAt;
-    if ((idleMs >= 900 && autoFrames.length >= 8) || durMs >= 4200) {
+    if ((idleMs >= 900 && autoFrames.length >= 10) || durMs >= 4200) {
       const batch = autoFrames.slice();
       autoFrames = [];
       signStartedAt = 0;
@@ -292,7 +292,7 @@ setInterval(() => {
       signStartedAt = 0;
     }
   }
-}, 100);
+}, 67);
 
 async function sendAutoBatch(batch) {
   if (batch.length < 6) return;
