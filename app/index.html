@@ -41,6 +41,19 @@
     .rec-btn:disabled { opacity:.45; }
     .icon-btn { background:var(--card); color:var(--ink); border:0; border-radius:12px; padding:12px 14px; font-size:14px; font-weight:600; }
     .icon-btn.listening { background:#1d63ed; color:#fff; }
+    .modal-bg { position:fixed; inset:0; background:rgba(0,0,0,.72); backdrop-filter:blur(6px); display:none; align-items:center; justify-content:center; padding:20px; z-index:50; }
+    .modal-bg.open { display:flex; }
+    .modal { width:100%; max-width:380px; background:var(--card); border-radius:20px; padding:20px; }
+    .modal h2 { margin:0 0 8px; font-size:19px; }
+    .modal p { margin:0 0 14px; color:var(--muted); font-size:13px; line-height:1.4; }
+    .modal input { width:100%; padding:13px 14px; border-radius:12px; border:1px solid #2b3347; background:#0b0d12; color:#fff; font-size:16px; margin-bottom:10px; }
+    .modal-row { display:flex; gap:8px; margin-top:6px; }
+    .m-btn { flex:1; border:0; border-radius:12px; padding:13px; font-size:14px; font-weight:700; cursor:pointer; }
+    .m-btn.primary { background:#1d63ed; color:#fff; }
+    .m-btn.accent { background:var(--accent); color:#042f2e; }
+    .m-btn.ghost { background:#232938; color:var(--ink); }
+    .recents { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:12px; }
+    .chip { background:#232938; color:#fff; border:0; border-radius:999px; padding:6px 12px; font-size:13px; font-weight:600; }
   </style>
 </head>
 <body>
@@ -48,7 +61,7 @@
   <header>
     <h1>Sign → Speech</h1>
     <div style="display:flex;align-items:center;gap:8px;">
-      <a href="/call/conrad" style="background:#1d63ed;color:#fff;text-decoration:none;padding:6px 12px;border-radius:10px;font-size:13px;font-weight:700;">Call</a>
+      <button onclick="openCallModal()" style="background:#1d63ed;color:#fff;border:0;padding:6px 12px;border-radius:10px;font-size:13px;font-weight:700;cursor:pointer;">Call</button>
       <div class="seg" role="tablist">
         <button id="m-nzsl" class="active" onclick="setMode('nzsl')">NZSL</button>
         <button id="m-asl" onclick="setMode('asl')">ASL</button>
@@ -77,6 +90,21 @@
     <button class="rec-btn" id="rec-btn" onclick="toggleRec()">REC</button>
     <button class="icon-btn" onclick="toggleSpeak()" id="speak-btn">Mute</button>
     <button class="icon-btn" onclick="speakLast()">Replay</button>
+  </div>
+</div>
+
+<div class="modal-bg" id="call-modal" onclick="if(event.target===this)closeCallModal()">
+  <div class="modal">
+    <h2>Call someone</h2>
+    <p>Enter their name (or pick from Contacts). We'll open Messages with the link so your phone fills in their number automatically.</p>
+    <div class="recents" id="recent-chips"></div>
+    <input id="callee-name" type="text" placeholder="Name (e.g. Conrad, Sarah)" autocomplete="off">
+    <input id="callee-phone" type="tel" placeholder="Phone number (optional)" autocomplete="tel">
+    <div class="modal-row">
+      <button class="m-btn ghost" id="pick-contact-btn" onclick="pickContact()" style="display:none;">Contacts</button>
+      <button class="m-btn primary" onclick="textAndCall()">Text Invite</button>
+      <button class="m-btn accent" onclick="joinRoomOnly()">Open Room</button>
+    </div>
   </div>
 </div>
 
@@ -178,10 +206,112 @@ async function startCam() {
   }
 }
 
-function flipCam() { facing = facing === 'user' ? 'environment' : 'user'; startCam(); }
+function flipCam() { facing = facing === 'user' ? 'environment' : 'user'; function openCallModal() {
+  const recents = JSON.parse(localStorage.getItem('smartasl_recents') || '["Conrad"]');
+  const box = document.getElementById('recent-chips');
+  box.innerHTML = '';
+  recents.slice(0, 6).forEach(name => {
+    const b = document.createElement('button');
+    b.className = 'chip';
+    b.textContent = name;
+    b.onclick = () => { document.getElementById('callee-name').value = name; };
+    box.appendChild(b);
+  });
+  if ('contacts' in navigator && 'ContactsManager' in window) {
+    document.getElementById('pick-contact-btn').style.display = 'block';
+  }
+  document.getElementById('call-modal').classList.add('open');
+  document.getElementById('callee-name').focus();
+}
+function closeCallModal() { document.getElementById('call-modal').classList.remove('open'); }
+async function pickContact() {
+  try {
+    const [c] = await navigator.contacts.select(['name', 'tel'], { multiple: false });
+    if (c?.name?.[0]) document.getElementById('callee-name').value = c.name[0];
+    if (c?.tel?.[0]) document.getElementById('callee-phone').value = c.tel[0];
+  } catch (_) {}
+}
+function saveRecent(name) {
+  const list = JSON.parse(localStorage.getItem('smartasl_recents') || '["Conrad"]').filter(x => x.toLowerCase() !== name.toLowerCase());
+  list.unshift(name);
+  localStorage.setItem('smartasl_recents', JSON.stringify(list.slice(0, 6)));
+}
+function roomSlug(name) {
+  return (name || 'conrad').trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'conrad';
+}
+function textAndCall() {
+  const name = document.getElementById('callee-name').value.trim() || 'Conrad';
+  const phone = document.getElementById('callee-phone').value.trim().replace(/[^0-9+]/g, '');
+  saveRecent(name);
+  const slug = roomSlug(name);
+  const url = `${location.origin}/call/${encodeURIComponent(slug)}`;
+  const body = encodeURIComponent(`Join my SmartASL call: ${url}`);
+  const sep = /iPhone|iPad|iPod/i.test(navigator.userAgent) ? '&' : '?';
+  const smsUrl = phone ? `sms:${phone}${sep}body=${body}` : `sms:${sep}body=${body}`;
+  window.location.href = smsUrl;
+  setTimeout(() => { window.location.href = `/call/${encodeURIComponent(slug)}`; }, 800);
+}
+function joinRoomOnly() {
+  const name = document.getElementById('callee-name').value.trim() || 'Conrad';
+  saveRecent(name);
+  window.location.href = `/call/${encodeURIComponent(roomSlug(name))}`;
+}
+
+startCam(); }
 
 function toggleRec() {
-  if (!stream) return startCam();
+  if (!stream) return function openCallModal() {
+  const recents = JSON.parse(localStorage.getItem('smartasl_recents') || '["Conrad"]');
+  const box = document.getElementById('recent-chips');
+  box.innerHTML = '';
+  recents.slice(0, 6).forEach(name => {
+    const b = document.createElement('button');
+    b.className = 'chip';
+    b.textContent = name;
+    b.onclick = () => { document.getElementById('callee-name').value = name; };
+    box.appendChild(b);
+  });
+  if ('contacts' in navigator && 'ContactsManager' in window) {
+    document.getElementById('pick-contact-btn').style.display = 'block';
+  }
+  document.getElementById('call-modal').classList.add('open');
+  document.getElementById('callee-name').focus();
+}
+function closeCallModal() { document.getElementById('call-modal').classList.remove('open'); }
+async function pickContact() {
+  try {
+    const [c] = await navigator.contacts.select(['name', 'tel'], { multiple: false });
+    if (c?.name?.[0]) document.getElementById('callee-name').value = c.name[0];
+    if (c?.tel?.[0]) document.getElementById('callee-phone').value = c.tel[0];
+  } catch (_) {}
+}
+function saveRecent(name) {
+  const list = JSON.parse(localStorage.getItem('smartasl_recents') || '["Conrad"]').filter(x => x.toLowerCase() !== name.toLowerCase());
+  list.unshift(name);
+  localStorage.setItem('smartasl_recents', JSON.stringify(list.slice(0, 6)));
+}
+function roomSlug(name) {
+  return (name || 'conrad').trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'conrad';
+}
+function textAndCall() {
+  const name = document.getElementById('callee-name').value.trim() || 'Conrad';
+  const phone = document.getElementById('callee-phone').value.trim().replace(/[^0-9+]/g, '');
+  saveRecent(name);
+  const slug = roomSlug(name);
+  const url = `${location.origin}/call/${encodeURIComponent(slug)}`;
+  const body = encodeURIComponent(`Join my SmartASL call: ${url}`);
+  const sep = /iPhone|iPad|iPod/i.test(navigator.userAgent) ? '&' : '?';
+  const smsUrl = phone ? `sms:${phone}${sep}body=${body}` : `sms:${sep}body=${body}`;
+  window.location.href = smsUrl;
+  setTimeout(() => { window.location.href = `/call/${encodeURIComponent(slug)}`; }, 800);
+}
+function joinRoomOnly() {
+  const name = document.getElementById('callee-name').value.trim() || 'Conrad';
+  saveRecent(name);
+  window.location.href = `/call/${encodeURIComponent(roomSlug(name))}`;
+}
+
+startCam();
   const btn = document.getElementById('rec-btn');
   if (!recording) {
     chunks = [];
@@ -226,6 +356,57 @@ async function sendClip() {
   } finally {
     btn.disabled = false;
   }
+}
+
+function openCallModal() {
+  const recents = JSON.parse(localStorage.getItem('smartasl_recents') || '["Conrad"]');
+  const box = document.getElementById('recent-chips');
+  box.innerHTML = '';
+  recents.slice(0, 6).forEach(name => {
+    const b = document.createElement('button');
+    b.className = 'chip';
+    b.textContent = name;
+    b.onclick = () => { document.getElementById('callee-name').value = name; };
+    box.appendChild(b);
+  });
+  if ('contacts' in navigator && 'ContactsManager' in window) {
+    document.getElementById('pick-contact-btn').style.display = 'block';
+  }
+  document.getElementById('call-modal').classList.add('open');
+  document.getElementById('callee-name').focus();
+}
+function closeCallModal() { document.getElementById('call-modal').classList.remove('open'); }
+async function pickContact() {
+  try {
+    const [c] = await navigator.contacts.select(['name', 'tel'], { multiple: false });
+    if (c?.name?.[0]) document.getElementById('callee-name').value = c.name[0];
+    if (c?.tel?.[0]) document.getElementById('callee-phone').value = c.tel[0];
+  } catch (_) {}
+}
+function saveRecent(name) {
+  const list = JSON.parse(localStorage.getItem('smartasl_recents') || '["Conrad"]').filter(x => x.toLowerCase() !== name.toLowerCase());
+  list.unshift(name);
+  localStorage.setItem('smartasl_recents', JSON.stringify(list.slice(0, 6)));
+}
+function roomSlug(name) {
+  return (name || 'conrad').trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'conrad';
+}
+function textAndCall() {
+  const name = document.getElementById('callee-name').value.trim() || 'Conrad';
+  const phone = document.getElementById('callee-phone').value.trim().replace(/[^0-9+]/g, '');
+  saveRecent(name);
+  const slug = roomSlug(name);
+  const url = `${location.origin}/call/${encodeURIComponent(slug)}`;
+  const body = encodeURIComponent(`Join my SmartASL call: ${url}`);
+  const sep = /iPhone|iPad|iPod/i.test(navigator.userAgent) ? '&' : '?';
+  const smsUrl = phone ? `sms:${phone}${sep}body=${body}` : `sms:${sep}body=${body}`;
+  window.location.href = smsUrl;
+  setTimeout(() => { window.location.href = `/call/${encodeURIComponent(slug)}`; }, 800);
+}
+function joinRoomOnly() {
+  const name = document.getElementById('callee-name').value.trim() || 'Conrad';
+  saveRecent(name);
+  window.location.href = `/call/${encodeURIComponent(roomSlug(name))}`;
 }
 
 startCam();
