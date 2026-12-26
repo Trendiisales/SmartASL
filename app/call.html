@@ -121,6 +121,7 @@ function sendWS(obj) {
 }
 
 function createPC() {
+  if (pc) { try { pc.close(); } catch (_) {} }
   pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
   if (localStream) localStream.getTracks().forEach(t => pc.addTrack(t, localStream));
   pc.ontrack = (e) => {
@@ -199,8 +200,16 @@ function toggleRec() {
   if (!recording) {
     chunks = [];
     const videoOnly = new MediaStream(localStream.getVideoTracks());
-    const mime = MediaRecorder.isTypeSupported('video/mp4') ? 'video/mp4' : 'video/webm';
-    recorder = new MediaRecorder(videoOnly, { mimeType: mime });
+    let opts = {};
+    if (typeof MediaRecorder !== 'undefined') {
+      if (MediaRecorder.isTypeSupported('video/mp4')) opts = { mimeType: 'video/mp4' };
+      else if (MediaRecorder.isTypeSupported('video/webm')) opts = { mimeType: 'video/webm' };
+    }
+    try {
+      recorder = new MediaRecorder(videoOnly, opts);
+    } catch (_) {
+      recorder = new MediaRecorder(videoOnly);
+    }
     recorder.ondataavailable = e => { if (e.data.size > 0) chunks.push(e.data); };
     recorder.onstop = sendSignClip;
     recorder.start();
@@ -229,7 +238,11 @@ async function sendSignClip() {
     const r = await fetch('/api/translate', { method: 'POST', body: fd });
     const j = await r.json();
     if (!r.ok) throw new Error(j.error || 'Server error');
-    const text = j.text || '(no text)';
+    const text = (j.text || '').trim();
+    if (!text) {
+      document.getElementById('status').textContent = 'No hands detected — try again';
+      return;
+    }
     document.getElementById('feed-who').textContent = 'You signed';
     document.getElementById('feed-text').textContent = text;
     document.getElementById('status').textContent = 'Sent to other phone';
@@ -278,7 +291,7 @@ function toggleMic() {
   } else {
     listening = false;
     btn.classList.remove('on');
-    btn.textContent = 'Talk (Caption)';
+    btn.textContent = 'Talk';
     state.textContent = 'Mic: Off';
     if (recognition) { try { recognition.stop(); } catch (_) {} }
   }

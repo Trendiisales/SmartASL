@@ -24,7 +24,7 @@ from crop_face import FaceExtractor
 from crop_hands import HandExtractor
 from dinov2_features import DINOEmbedder
 from inference import SignLanguageByT5ForConditionalGeneration
-from kpe_mediapipe import video_holistic
+from kpe_mediapipe import HolisticDetector, video_holistic
 from transformers import ByT5Tokenizer
 
 W = ROOT / "shubert-weights"
@@ -49,6 +49,10 @@ class Translator:
         self.model.tie_weights()
         self.model.to(dev).eval()
         self.tok = ByT5Tokenizer.from_pretrained(str(W / "byt5_base"))
+        self.holistic = HolisticDetector(
+            face_model_path=str(W / "face_landmarker_v2_with_blendshapes.task"),
+            hand_model_path=str(W / "hand_landmarker.task"),
+        )
 
     def __call__(self, video, start=None, end=None):
         t = {}
@@ -61,10 +65,15 @@ class Translator:
                             "-vf", "fps=15,scale=-2:min(720\\,ih)", "-crf", "16", clip], check=True)
             frames = decord.VideoReader(clip)[:].asnumpy()
         t["cut"] = time.time() - t0; t1 = time.time()
-        lm = video_holistic(video_input=frames,
-                            face_model_path=str(W / "face_landmarker_v2_with_blendshapes.task"),
-                            hand_model_path=str(W / "hand_landmarker.task"))
+        lm = self.holistic.process_video(video_input=frames, save_results=False)
         t["landmarks"] = time.time() - t1; t1 = time.time()
+        hand_frames = sum(1 for v in lm.values() if isinstance(v, dict) and v.get("hand_landmarks"))
+        if hand_frames < 2:
+            t["features"] = 0.0
+            t["translate"] = 0.0
+            t["video_seconds"] = len(frames) / 15
+            t["total"] = time.time() - t0
+            return "", {k: round(v, 1) for k, v in t.items()}
         left, right = HandExtractor().extract_hand_frames(frames, lm)
         face = FaceExtractor().extract_face_frames(frames, lm)
         feats = dict(face_features=self.face.extract_embeddings_from_frames(face),
