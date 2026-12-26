@@ -31,6 +31,21 @@
     .out { margin-top:12px; background:var(--card); border-radius:16px; padding:14px 16px; min-height:76px; display:flex; flex-direction:column; justify-content:space-between; }
     .out-text { font-size:18px; line-height:1.35; font-weight:500; }
     .out-meta { font-size:12px; color:var(--muted); margin-top:6px; display:flex; justify-content:space-between; }
+    .review { display:none; margin-top:10px; background:var(--card); border:2px solid var(--accent); border-radius:16px; padding:12px 14px; }
+    .reviewing .review { display:block; }
+    .review-head { display:flex; justify-content:space-between; align-items:center; font-size:13px; font-weight:700; color:var(--accent); margin-bottom:6px; }
+    .review-clear { border:0; background:transparent; color:var(--muted); font-size:13px; font-weight:600; padding:4px 0 4px 12px; text-decoration:underline; }
+    .review-text { display:block; width:100%; resize:none; border:1px solid #2b3347; border-radius:10px; background:var(--bg); color:#fff;
+                   font-family:inherit; font-size:20px; line-height:1.35; font-weight:600; padding:8px 10px; max-height:30dvh; overflow-y:auto; }
+    .review-text:focus { outline:2px solid var(--accent); }
+    .review-row { display:flex; gap:10px; margin-top:10px; }
+    .review-row button { flex:1; min-height:48px; border:0; border-radius:12px; font-size:16px; font-weight:700; }
+    .review-row .review-discard { background:#232938; color:var(--ink); }
+    .review-row .review-speak { flex:2; background:var(--accent); color:#042f2e; }
+    .review-row .review-speak:disabled { opacity:.45; }
+    /* While checking, shrink the video so the captions and bottom buttons stay on screen. */
+    .reviewing .stage { max-height:max(180px, calc(100dvh - 580px)); }
+    @media (max-height: 900px) { .reviewing .out { display:none; } .reviewing .stage { max-height:max(180px, calc(100dvh - 470px)); } }
     .heard { margin-top:10px; background:#0f1d33; border:1px solid #1d63ed; border-radius:16px; padding:14px 16px; min-height:72px; }
     .heard-label { font-size:12px; font-weight:700; color:#60a5fa; text-transform:uppercase; letter-spacing:0.04em; margin-bottom:4px; display:flex; justify-content:space-between; }
     .heard-text { font-size:20px; line-height:1.35; font-weight:600; color:#fff; }
@@ -87,6 +102,18 @@
   <div class="out">
     <div class="out-text" id="result">Auto-sign is ON — just start signing, or tap Listen to see someone talking.</div>
     <div class="out-meta"><span id="timing">—</span><span id="speak-state">Speech: On</span></div>
+  </div>
+
+  <div class="review" id="review" role="region" aria-label="Check your translation before it is spoken">
+    <div class="review-head">
+      <span id="review-title" aria-live="polite">Is this right? Tap the words to fix them</span>
+      <button class="review-clear" id="review-clear" onclick="clearReview()" hidden>Discard all</button>
+    </div>
+    <textarea class="review-text" id="review-text" rows="1" enterkeyhint="send" autocomplete="off" aria-label="Translated English text"></textarea>
+    <div class="review-row">
+      <button class="review-discard" onclick="discardReview()">Discard</button>
+      <button class="review-speak" id="review-speak" onclick="approveReview()">Speak</button>
+    </div>
   </div>
 
   <div class="heard" id="heard-box">
@@ -196,6 +223,7 @@ function toggleSpeak() {
   autoSpeak = !autoSpeak;
   document.getElementById('speak-btn').textContent = autoSpeak ? 'Mute' : 'Unmute';
   document.getElementById('speak-state').textContent = 'Speech: ' + (autoSpeak ? 'On' : 'Off');
+  document.getElementById('review-speak').textContent = autoSpeak ? 'Speak' : 'Show (muted)';
 }
 
 function speakLast() {
@@ -204,6 +232,91 @@ function speakLast() {
   const u = new SpeechSynthesisUtterance(lastText);
   u.lang = mode === 'nzsl' ? 'en-NZ' : 'en-US';
   window.speechSynthesis.speak(u);
+}
+
+// ---- Check step: every translation waits here until the signer speaks or discards it ----
+const REVIEW_TAP_GUARD_MS = 400; // ignore a double tap that would land on the next, unread translation
+let reviewQueue = [], reviewShownAt = 0, reviewPausedSigning = false;
+const reviewBox = document.getElementById('review-text');
+
+function queueReview(text, itemMode) {
+  reviewQueue.push({ text, mode: itemMode });
+  if (reviewQueue.length === 1) showReview();
+  else updateReviewCount();
+}
+
+function showReview() {
+  const item = reviewQueue[0];
+  document.body.classList.toggle('reviewing', !!item);
+  reviewBox.value = item ? item.text : '';
+  reviewShownAt = Date.now();
+  updateReviewCount();
+  sizeReviewBox();
+}
+
+function updateReviewCount() {
+  const n = reviewQueue.length;
+  document.getElementById('review-title').textContent = n > 1
+    ? `Is this right? ${n - 1} more waiting`
+    : 'Is this right? Tap the words to fix them';
+  document.getElementById('review-clear').hidden = n < 2;
+}
+
+function sizeReviewBox() {
+  reviewBox.style.height = 'auto';
+  reviewBox.style.height = (reviewBox.scrollHeight + 2) + 'px';
+  document.getElementById('review-speak').disabled = !reviewBox.value.trim();
+}
+
+function reviewTapTooSoon() { return !reviewQueue.length || Date.now() - reviewShownAt < REVIEW_TAP_GUARD_MS; }
+
+function nextReview() {
+  reviewQueue.shift();
+  reviewBox.blur();
+  showReview();
+}
+
+function approveReview() {
+  const text = reviewBox.value.trim();
+  if (!text || reviewTapTooSoon()) return;
+  reviewBox.blur();
+  if (deliverReviewed(text, reviewQueue[0].mode)) nextReview();
+}
+
+function discardReview() {
+  if (reviewTapTooSoon()) return;
+  nextReview();
+}
+
+function clearReview() {
+  reviewQueue = [];
+  reviewBox.blur();
+  showReview();
+}
+
+// Typing moves the signer's hands, so pause auto-sign while the text is being edited.
+reviewBox.addEventListener('focus', () => {
+  if (autoSign && stream) { reviewPausedSigning = true; toggleAutoSign(); }
+});
+reviewBox.addEventListener('blur', () => {
+  if (reviewPausedSigning && !autoSign) toggleAutoSign();
+  reviewPausedSigning = false;
+});
+reviewBox.addEventListener('input', sizeReviewBox);
+reviewBox.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); approveReview(); }
+});
+
+function deliverReviewed(text, itemMode) {
+  lastText = text;
+  document.getElementById('result').textContent = text;
+  if (autoSpeak && 'speechSynthesis' in window) {
+    // No cancel() here: approving two in a row speaks both, one after the other.
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = itemMode === 'nzsl' ? 'en-NZ' : 'en-US';
+    window.speechSynthesis.speak(u);
+  }
+  return true;
 }
 
 async function startCam() {
@@ -310,11 +423,9 @@ async function sendAutoBatch(batch) {
       document.getElementById('status').textContent = 'Auto-sign ON — just sign';
       return;
     }
-    lastText = txt;
-    document.getElementById('result').textContent = lastText;
+    queueReview(txt, j.checkpoint);
     document.getElementById('timing').textContent = `${j.checkpoint.toUpperCase()} · ${j.timings.total}s`;
-    document.getElementById('status').textContent = 'Done · Auto-sign ON';
-    if (autoSpeak) speakLast();
+    document.getElementById('status').textContent = 'Auto-sign ON — just sign';
   } catch (e) {
     document.getElementById('status').textContent = 'Error';
     document.getElementById('result').textContent = e.message;
