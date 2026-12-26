@@ -17,7 +17,7 @@ less about unseen signers than --data standard does.
 The new checkpoint goes to finetuned/checkpoint-asl-full. finetuned/checkpoint-asl,
 which the app uses, is not touched.
 """
-import argparse, copy, dataclasses, json, math, os, random, sys, time
+import argparse, copy, dataclasses, gc, json, math, os, random, sys, time
 from pathlib import Path
 
 # Python 3.11+ compatibility shim for fairseq==0.12.2 mutable dataclass defaults
@@ -45,6 +45,7 @@ import torch.nn.functional as F
 from sacrebleu.metrics import BLEU, CHRF
 from sacrebleu.significance import PairedTest
 from transformers import ByT5Tokenizer
+from transformers.optimization import Adafactor
 
 _orig_load = torch.load
 def _safe_load(*a, **k):
@@ -96,6 +97,14 @@ def autocast(device):
     return torch.autocast("cuda", dtype=torch.float16, enabled=device == "cuda")
 
 
+def free_memory(device):
+    gc.collect()
+    if device == "mps":
+        torch.mps.empty_cache()
+    elif device == "cuda":
+        torch.cuda.empty_cache()
+
+
 def load_model(path, device):
     model, info = Model.from_pretrained(str(path), output_loading_info=True)
     missing = [k for k in info["missing_keys"] if k != "decoder.embed_tokens.weight"]
@@ -141,7 +150,11 @@ def train(model, tok, train_rows, dev_rows, feat_dir, out_dir, device, a):
 
     steps = math.ceil(len(train_rows) / a.grad_accum) * a.epochs
     warmup = max(1, steps // 20)
-    opt = torch.optim.AdamW(params, lr=a.lr, weight_decay=0.01)
+    if a.optimizer == "adafactor":  # T5's own optimizer; needs about 4.5 GB less memory than AdamW
+        opt = Adafactor(params, lr=a.lr, weight_decay=0.01, scale_parameter=False, relative_step=False,
+                        warmup_init=False)
+    else:
+        opt = torch.optim.AdamW(params, lr=a.lr, weight_decay=0.01)
     sched = torch.optim.lr_scheduler.LambdaLR(
         opt, lambda s: min((s + 1) / warmup, 0.5 * (1 + math.cos(math.pi * min(1.0, s / steps)))))
     scaler = torch.cuda.amp.GradScaler(enabled=device == "cuda")
@@ -157,6 +170,7 @@ def train(model, tok, train_rows, dev_rows, feat_dir, out_dir, device, a):
         scaler.load_state_dict(st["scaler"])
         first, best, history = st["epoch"] + 1, st["best"], st["history"]
         del st
+        free_memory(device)
         print(f"Resuming at epoch {first}, best so far {best}", flush=True)
     else:
         best = score(translate(model, tok, dev_rows, feat_dir, device, "dev"), dev_rows)
@@ -191,11 +205,14 @@ def train(model, tok, train_rows, dev_rows, feat_dir, out_dir, device, a):
             scaler.update()
             opt.zero_grad(set_to_none=True)
             sched.step()
+            if device == "mps":  # clips differ in length, so unused cached memory piles up otherwise
+                torch.mps.empty_cache()
             done = i + len(group)
             if done % 100 < a.grad_accum:
                 print(f"  [epoch {ep}] {done}/{len(order)} loss={np.mean(losses[-100:]):.3f} "
                       f"({time.time() - t0:.0f}s)", flush=True)
 
+        free_memory(device)
         s = score(translate(model, tok, dev_rows, feat_dir, device, "dev"), dev_rows)
         history.append(dict(epoch=ep, loss=round(float(np.mean(losses)), 4), **s))
         print(f"[dev] epoch {ep}/{a.epochs}: loss={np.mean(losses):.3f} BLEU={s['bleu']} chrF={s['chrf']} "
@@ -208,6 +225,7 @@ def train(model, tok, train_rows, dev_rows, feat_dir, out_dir, device, a):
                         scaler=scaler.state_dict(), epoch=ep, epochs=a.epochs, best=best, history=history,
                         train_ids=[r["example_id"] for r in train_rows]), tmp)
         os.replace(tmp, state_path)
+        free_memory(device)
     return history
 
 
@@ -216,6 +234,7 @@ def main():
     p.add_argument("--data", choices=["all", "standard"], default="all")
     p.add_argument("--epochs", type=int, default=8)
     p.add_argument("--lr", type=float, default=5e-5)
+    p.add_argument("--optimizer", choices=["adafactor", "adamw"], default="adafactor")
     p.add_argument("--grad-accum", type=int, default=8)
     p.add_argument("--label-smoothing", type=float, default=0.1)
     p.add_argument("--max-seconds", type=float, default=40, help="Leave longer clips out of training")
@@ -262,6 +281,7 @@ def main():
         model = load_model(a.start, a.device)
         history = train(model, tok, train_rows, dev_rows, feat_dir, out_dir, a.device, a)
         del model
+        free_memory(a.device)
 
     systems = {"base": a.start, "previous": a.compare, "new": str(out_dir)}
     outputs, scores = {}, {}
@@ -274,6 +294,7 @@ def main():
         scores[name] = score(outputs[name], test_rows)
         print(f"[test] {name}: BLEU={scores[name]['bleu']} chrF={scores[name]['chrf']} (n={len(test_rows)})", flush=True)
         del model
+        free_memory(a.device)
 
     significance = {}
     if "new" in outputs:
