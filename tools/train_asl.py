@@ -172,8 +172,6 @@ def translate(model, tok, rows, feat_dir, device, label):
             ids = model.generate(**to_batch(load_features(r, feat_dir), device), max_length=512, num_beams=5,
                                  early_stopping=True, pad_token_id=tok.pad_token_id, eos_token_id=tok.eos_token_id)
         hyps.append(tok.decode(ids[0], skip_special_tokens=True))
-        if device == "mps":
-            torch.mps.empty_cache()
         if i % 50 == 0:
             print(f"  [{label}] {i}/{len(rows)} translated ({time.time() - t0:.0f}s)", flush=True)
     return hyps
@@ -312,8 +310,14 @@ def translate_worker(a, rows):
     path = Path(a.worker_file)
     done = json.loads(path.read_text()) if path.exists() else {}
     todo = [r for r in rows if r["example_id"] not in done][:a.clips_per_process]
-    model = load_model(a.worker_model, a.device)
-    hyps = translate(model, tokenizer(a), todo, Path(a.features), a.device, path.stem)
+    device = a.device
+    if device == "mps":
+        # On the Mac GPU, memory grows with every word of a long translation and can pass 14 GB.
+        # The CPU gives the same text in about 5 GB. More threads are slower when the Mac is busy.
+        device = "cpu"
+        torch.set_num_threads(4)
+    model = load_model(a.worker_model, device)
+    hyps = translate(model, tokenizer(a), todo, Path(a.features), device, path.stem)
     done.update({r["example_id"]: h for r, h in zip(todo, hyps)})
     write_json(path, done)
 

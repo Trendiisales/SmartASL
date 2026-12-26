@@ -18,7 +18,7 @@ for attempt in 1 2 3; do
   resume=""
   [ -f "$progress" ] && resume="--resume"
   echo "ATTEMPT $attempt started $(date)"
-  if .venv/bin/python -u tools/train_asl.py --clips-per-process 4 $resume "$@"; then
+  if .venv/bin/python -u tools/train_asl.py --clips-per-process 25 $resume "$@"; then
     echo "FULL RUN DONE $(date)"
     exit 0
   fi
