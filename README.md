@@ -120,6 +120,17 @@ SmartASL's training pipeline uses **FLEURS-ASL** as the Stage 1 basis and transf
    - **Stage 1 (`STAGE1_ASL`):** Fine-tunes ByT5 + projection head on FLEURS-ASL (`si_train` / `si_val`).
    - **Stage 2 (`STAGE2_NZSL`):** Fine-tunes on NZSL starting from the Stage 1 ASL checkpoint.
 
+### Training on all of FLEURS-ASL (ASL only)
+
+The two-stage run above used 134 of the 1,749 FLEURS-ASL sentences. These two scripts use all of them except the test split, which is kept for scoring, and need no NZSL data:
+
+```bash
+.venv/bin/python tools/extract_all.py --workers 3   # hours; safe to stop and restart
+.venv/bin/python tools/train_asl.py                 # add --resume to carry on after an interruption
+```
+
+`train_asl.py` trains on about 1,050 sentences, picks the best epoch on 80 others, then scores the base model, the previous ASL checkpoint and the new one on the same 558 test sentences. It writes `finetuned/checkpoint-asl-full/` and `finetuned/report-asl-full.json`, and leaves `finetuned/checkpoint-asl/`, which the app uses, as it is.
+
 ### Measured Two-Stage Benchmark (Colab Tesla T4)
 Full report: [`finetuned/report.json`](finetuned/report.json)
 
