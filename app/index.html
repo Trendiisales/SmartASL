@@ -81,7 +81,7 @@
   </div>
 
   <div class="out">
-    <div class="out-text" id="result">Tap REC to sign, or tap Listen to see someone talking.</div>
+    <div class="out-text" id="result">Auto-sign is ON — just start signing, or tap Listen to see someone talking.</div>
     <div class="out-meta"><span id="timing">—</span><span id="speak-state">Speech: On</span></div>
   </div>
 
@@ -92,7 +92,7 @@
 
   <div class="controls">
     <button class="icon-btn" onclick="toggleMic()" id="mic-btn">Listen</button>
-    <button class="rec-btn" id="rec-btn" onclick="toggleRec()">REC</button>
+    <button class="rec-btn recording" id="rec-btn" onclick="toggleAutoSign()">AUTO</button>
     <button class="icon-btn" onclick="toggleSpeak()" id="speak-btn">Mute</button>
     <button class="icon-btn" onclick="speakLast()">Replay</button>
   </div>
@@ -122,9 +122,12 @@
 </div>
 
 <script>
-let mode = 'nzsl', facing = 'user', stream = null, frameTimer = null, recordedFrames = [], recording = false, autoSpeak = true, lastText = '';
+let mode = 'nzsl', facing = 'user', stream = null, autoSign = true, autoBusy = false, autoFrames = [], lastMotionAt = 0, signStartedAt = 0, prevTiny = null, autoSpeak = true, lastText = '';
 const recCanvas = document.createElement('canvas');
 const recCtx = recCanvas.getContext('2d');
+const tinyCanvas = document.createElement('canvas');
+tinyCanvas.width = 48; tinyCanvas.height = 36;
+const tinyCtx = tinyCanvas.getContext('2d', { willReadFrequently: true });
 let recognition = null, listening = false, finalTranscript = '';
 
 function toggleMic() {
@@ -226,66 +229,92 @@ function flipCam() {
   startCam();
 }
 
-function grabFrame(videoEl) {
-  if (!videoEl || !videoEl.videoWidth || !videoEl.videoHeight) return;
-  if (recordedFrames.length >= 120) return;
+function toggleAutoSign() {
+  if (!stream) return startCam();
+  autoSign = !autoSign;
+  const btn = document.getElementById('rec-btn');
+  btn.classList.toggle('recording', autoSign);
+  btn.textContent = autoSign ? 'AUTO' : 'PAUSED';
+  if (!autoSign) { autoFrames = []; signStartedAt = 0; }
+  document.getElementById('status').textContent = autoSign ? 'Auto-sign ON — just sign' : 'Auto-sign paused';
+}
+
+function measureMotion(videoEl) {
+  tinyCtx.drawImage(videoEl, 0, 0, 48, 36);
+  const data = tinyCtx.getImageData(0, 0, 48, 36).data;
+  if (!prevTiny) { prevTiny = new Uint8ClampedArray(data); return 0; }
+  let diff = 0;
+  for (let i = 0; i < data.length; i += 16) {
+    diff += Math.abs(data[i] - prevTiny[i]) + Math.abs(data[i+1] - prevTiny[i+1]) + Math.abs(data[i+2] - prevTiny[i+2]);
+  }
+  prevTiny.set(data);
+  return diff / (data.length / 16) / 3;
+}
+
+function grabAutoFrame(videoEl) {
   const w = Math.min(480, videoEl.videoWidth);
   const h = Math.round(w * (videoEl.videoHeight / videoEl.videoWidth));
   if (recCanvas.width !== w || recCanvas.height !== h) { recCanvas.width = w; recCanvas.height = h; }
   recCtx.drawImage(videoEl, 0, 0, w, h);
-  recCanvas.toBlob(b => { if (b) recordedFrames.push(b); }, 'image/jpeg', 0.75);
+  recCanvas.toBlob(b => { if (b && autoFrames.length < 60) autoFrames.push(b); }, 'image/jpeg', 0.72);
 }
 
-function toggleRec() {
-  if (!stream) return startCam();
-  const btn = document.getElementById('rec-btn');
+setInterval(() => {
+  if (!autoSign || autoBusy || !stream) return;
   const v = document.getElementById('cam');
-  if (!recording) {
-    recordedFrames = [];
-    grabFrame(v);
-    frameTimer = setInterval(() => grabFrame(v), 83);
-    recording = true;
-    btn.classList.add('recording');
-    btn.textContent = 'STOP';
-    document.getElementById('status').textContent = 'Recording (' + mode.toUpperCase() + ')…';
-  } else {
-    recording = false;
-    if (frameTimer) { clearInterval(frameTimer); frameTimer = null; }
-    btn.classList.remove('recording');
-    btn.textContent = 'REC';
-    btn.disabled = true;
-    document.getElementById('status').textContent = 'Translating…';
-    setTimeout(sendClip, 120);
+  if (!v || !v.videoWidth || !v.videoHeight) return;
+  const now = Date.now();
+  const motion = measureMotion(v);
+  if (motion > 7.5) {
+    if (!signStartedAt) {
+      signStartedAt = now;
+      autoFrames = [];
+      document.getElementById('status').textContent = 'Detecting signing (' + mode.toUpperCase() + ')…';
+    }
+    lastMotionAt = now;
+    grabAutoFrame(v);
+  } else if (signStartedAt) {
+    grabAutoFrame(v);
+    const idleMs = now - lastMotionAt;
+    const durMs = now - signStartedAt;
+    if ((idleMs >= 900 && autoFrames.length >= 8) || durMs >= 4200) {
+      const batch = autoFrames.slice();
+      autoFrames = [];
+      signStartedAt = 0;
+      sendAutoBatch(batch);
+    } else if (idleMs >= 1500) {
+      autoFrames = [];
+      signStartedAt = 0;
+    }
   }
-}
+}, 100);
 
-async function sendClip() {
-  const btn = document.getElementById('rec-btn');
+async function sendAutoBatch(batch) {
+  if (batch.length < 6) return;
+  autoBusy = true;
+  document.getElementById('status').textContent = 'Translating…';
   try {
-    if (recordedFrames.length < 4) throw new Error('Recording too short — sign for at least 1 second');
     const fd = new FormData();
-    recordedFrames.forEach((b, i) => fd.append('frames', b, `f${i}.jpg`));
+    batch.forEach((b, i) => fd.append('frames', b, `f${i}.jpg`));
     fd.append('checkpoint', mode);
     const r = await fetch('/api/translate_frames', { method: 'POST', body: fd });
     const j = await r.json();
     if (!r.ok) throw new Error(j.error || 'Server error');
     const txt = (j.text || '').trim();
     if (!txt) {
-      document.getElementById('result').textContent = 'No signing detected — make sure your hands are visible and try again.';
-      document.getElementById('timing').textContent = `${j.checkpoint.toUpperCase()} · ${j.timings.total}s`;
-      document.getElementById('status').textContent = 'No hands detected';
+      document.getElementById('status').textContent = 'Auto-sign ON — just sign';
       return;
     }
     lastText = txt;
     document.getElementById('result').textContent = lastText;
     document.getElementById('timing').textContent = `${j.checkpoint.toUpperCase()} · ${j.timings.total}s`;
-    document.getElementById('status').textContent = 'Done';
+    document.getElementById('status').textContent = 'Done · Auto-sign ON';
     if (autoSpeak) speakLast();
   } catch (e) {
     document.getElementById('status').textContent = 'Error';
     document.getElementById('result').textContent = e.message;
   } finally {
-    btn.disabled = false;
+    autoBusy = false;
   }
 }
 
