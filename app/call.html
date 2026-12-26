@@ -78,7 +78,9 @@ const room = decodeURIComponent(location.pathname.split('/call/')[1] || 'conrad'
 document.getElementById('room-label').textContent = 'Room: ' + room;
 
 let mode = 'nzsl', localStream = null, pc = null, ws = null, wsReconnectTimer = null;
-let autoSign = true, autoBusy = false, autoFrames = [], lastMotionAt = 0, signStartedAt = 0, prevTiny = null;
+let autoSign = true, autoBusy = false, autoSegment = null, autoQueue = [], lastMotion = 0, lastMotionAt = 0, prevTiny = null;
+const AUTO_FPS = 15;          // The model was trained on 15 frames per second.
+const AUTO_MAX_FRAMES = 150;  // The server reads at most 150 frames per request.
 const recCanvas = document.createElement('canvas');
 const recCtx = recCanvas.getContext('2d');
 const tinyCanvas = document.createElement('canvas');
@@ -213,7 +215,7 @@ function toggleAutoSign() {
   const btn = document.getElementById('rec-btn');
   btn.classList.toggle('recording', autoSign);
   btn.textContent = autoSign ? 'AUTO' : 'PAUSED';
-  if (!autoSign) { autoFrames = []; signStartedAt = 0; }
+  if (!autoSign) autoSegment = null;
   document.getElementById('status').textContent = autoSign ? 'Auto-sign ON — just sign' : 'Auto-sign paused';
 }
 
@@ -229,52 +231,83 @@ function measureMotion(videoEl) {
   return diff / (data.length / 16) / 3;
 }
 
+function newAutoSegment() { return { frames: [], motion: [] }; }
+
 function grabAutoFrame(videoEl) {
   const w = Math.min(480, videoEl.videoWidth);
   const h = Math.round(w * (videoEl.videoHeight / videoEl.videoWidth));
   if (recCanvas.width !== w || recCanvas.height !== h) { recCanvas.width = w; recCanvas.height = h; }
   recCtx.drawImage(videoEl, 0, 0, w, h);
-  recCanvas.toBlob(b => { if (b && autoFrames.length < 60) autoFrames.push(b); }, 'image/jpeg', 0.72);
+  // Keep the promise, not the finished image, so a slow encode cannot reorder frames or leak into the next sentence.
+  autoSegment.frames.push(new Promise(done => recCanvas.toBlob(done, 'image/jpeg', 0.72)));
+  autoSegment.motion.push(lastMotion);
 }
 
+// Signing that fills a whole request is cut at its stillest moment in the second half; the rest starts the next segment.
+function splitAutoSegment() {
+  const { frames, motion } = autoSegment;
+  let cut = frames.length, stillest = Infinity;
+  for (let i = Math.floor(frames.length / 2); i + 2 < frames.length; i++) {
+    const level = motion[i - 2] + motion[i - 1] + motion[i] + motion[i + 1] + motion[i + 2];
+    if (level <= stillest) { stillest = level; cut = i + 1; }
+  }
+  const rest = { frames: frames.splice(cut), motion: motion.splice(cut) };
+  queueAutoSegment();
+  autoSegment = rest;
+}
+
+function queueAutoSegment() {
+  autoQueue.push({ frames: autoSegment.frames, mode });
+  autoSegment = null;
+  sendAutoQueue();
+}
+
+// Sends one segment at a time, so translations come back in the order they were signed.
+async function sendAutoQueue() {
+  if (autoBusy) return;
+  autoBusy = true;
+  while (autoQueue.length) {
+    const next = autoQueue.shift();
+    const batch = (await Promise.all(next.frames)).filter(Boolean);
+    await sendAutoBatch(batch, next.mode);
+  }
+  autoBusy = false;
+}
+
+// Motion is compared every 100 ms, which is what the 7.5 threshold is tuned for. Frames are grabbed separately at AUTO_FPS.
 setInterval(() => {
-  if (!autoSign || autoBusy || !localStream) return;
+  if (!autoSign || !localStream) return;
   const lv = document.getElementById('local-vid');
   if (!lv || !lv.videoWidth || !lv.videoHeight) return;
   const now = Date.now();
-  const motion = measureMotion(lv);
-  if (motion > 7.5) {
-    if (!signStartedAt) {
-      signStartedAt = now;
-      autoFrames = [];
+  lastMotion = measureMotion(lv);
+  if (lastMotion > 7.5) {
+    lastMotionAt = now;
+    if (!autoSegment) {
+      autoSegment = newAutoSegment();
+      grabAutoFrame(lv);
       document.getElementById('status').textContent = 'Detecting signing (' + mode.toUpperCase() + ')…';
     }
-    lastMotionAt = now;
-    grabAutoFrame(lv);
-  } else if (signStartedAt) {
-    grabAutoFrame(lv);
-    const idleMs = now - lastMotionAt;
-    const durMs = now - signStartedAt;
-    if ((idleMs >= 900 && autoFrames.length >= 8) || durMs >= 4200) {
-      const batch = autoFrames.slice();
-      autoFrames = [];
-      signStartedAt = 0;
-      sendAutoBatch(batch);
-    } else if (idleMs >= 1500) {
-      autoFrames = [];
-      signStartedAt = 0;
-    }
+  } else if (autoSegment && now - lastMotionAt >= 900) {
+    queueAutoSegment();
   }
 }, 100);
 
-async function sendAutoBatch(batch) {
+setInterval(() => {
+  if (!autoSegment || !localStream) return;
+  const lv = document.getElementById('local-vid');
+  if (!lv || !lv.videoWidth || !lv.videoHeight) return;
+  grabAutoFrame(lv);
+  if (autoSegment.frames.length >= AUTO_MAX_FRAMES) splitAutoSegment();
+}, 1000 / AUTO_FPS);
+
+async function sendAutoBatch(batch, batchMode) {
   if (batch.length < 6) return;
-  autoBusy = true;
   document.getElementById('status').textContent = 'Translating sign…';
   try {
     const fd = new FormData();
     batch.forEach((b, i) => fd.append('frames', b, `f${i}.jpg`));
-    fd.append('checkpoint', mode);
+    fd.append('checkpoint', batchMode);
     const r = await fetch('/api/translate_frames', { method: 'POST', body: fd });
     const j = await r.json();
     if (!r.ok) throw new Error(j.error || 'Server error');
@@ -286,11 +319,9 @@ async function sendAutoBatch(batch) {
     document.getElementById('feed-who').textContent = 'You signed';
     document.getElementById('feed-text').textContent = text;
     document.getElementById('status').textContent = 'Sent to other phone';
-    sendWS({ type: 'sign_translation', text, mode });
+    sendWS({ type: 'sign_translation', text, mode: batchMode });
   } catch (e) {
     document.getElementById('status').textContent = 'Error: ' + e.message;
-  } finally {
-    autoBusy = false;
   }
 }
 
