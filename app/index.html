@@ -111,6 +111,14 @@
   </div>
 </div>
 
+<div class="ring-banner" id="out-banner" style="animation:none;">
+  <div style="font-size:13px;color:#2dd4bf;font-weight:700;text-transform:uppercase;margin-bottom:4px;">SmartASL Call</div>
+  <div id="out-text" role="status" style="font-size:20px;font-weight:700;margin-bottom:12px;"></div>
+  <div class="modal-row">
+    <button class="m-btn ghost" id="out-btn" onclick="closeOutgoing()">Cancel</button>
+  </div>
+</div>
+
 <div class="modal-bg" id="call-modal" onclick="if(event.target===this)closeCallModal()">
   <div class="modal">
     <h2>Call someone</h2>
@@ -323,7 +331,8 @@ async function sendAutoBatch(batch) {
   }
 }
 
-let lobbyWS = null, lobbyReconnectTimer = null, ringVibeTimer = null, onlineUsers = [], incomingCall = null;
+let lobbyWS = null, lobbyReconnectTimer = null, ringVibeTimer = null, onlineUsers = [], incomingCall = null, incomingTimer = null, lastRingId = null, outgoingCall = null, outgoingTimer = null, lobbyQueue = [], lobbyLastHeard = 0;
+const RING_MS = 45000;
 function startRingFeedback() {
   stopRingFeedback();
   const pulse = () => {
@@ -366,7 +375,10 @@ async function registerPushSubscription(interactive) {
     if (Notification.permission !== 'granted') return;
     const pkRes = await fetch('/api/push/public-key');
     const pk = await pkRes.json();
-    if (!pk.enabled || !pk.publicKey) return;
+    if (!pk.enabled || !pk.publicKey) {
+      if (interactive && btn) btn.textContent = 'Call alerts are not set up on this server';
+      return;
+    }
     let sub = await reg.pushManager.getSubscription();
     if (!sub) {
       sub = await reg.pushManager.subscribe({
@@ -374,11 +386,12 @@ async function registerPushSubscription(interactive) {
         applicationServerKey: urlBase64ToUint8Array(pk.publicKey),
       });
     }
-    await fetch('/api/push/subscribe', {
+    const saved = await fetch('/api/push/subscribe', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ username: getMyName(), subscription: sub.toJSON() }),
     });
+    if (!saved.ok) throw new Error((await saved.json()).error);
     if (btn) btn.textContent = '✓ Call Alerts Enabled';
   } catch (e) {
     if (interactive && btn) btn.textContent = 'Alert setup error: ' + e.message;
@@ -395,6 +408,7 @@ function setMyName(v) {
   if (!clean) return;
   localStorage.setItem('smartasl_myname', clean);
   connectLobby();
+  registerPushSubscription(false); // alerts follow the new name
 }
 function connectLobby() {
   if (lobbyReconnectTimer) { clearTimeout(lobbyReconnectTimer); lobbyReconnectTimer = null; }
@@ -402,43 +416,100 @@ function connectLobby() {
   const me = getMyName();
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   lobbyWS = new WebSocket(`${proto}//${location.host}/ws/lobby/${encodeURIComponent(me)}`);
+  lobbyLastHeard = Date.now();
+  lobbyWS.onopen = () => { lobbyQueue.splice(0).forEach(lobbySend); };
   lobbyWS.onclose = () => {
-    lobbyReconnectTimer = setTimeout(connectLobby, 2500);
+    lobbyReconnectTimer = setTimeout(connectLobby, 1000);
   };
   lobbyWS.onmessage = (ev) => {
+    lobbyLastHeard = Date.now();
     const m = JSON.parse(ev.data);
     if (m.type === 'online') {
       onlineUsers = (m.users || []).filter(u => u !== me.toLowerCase());
       renderChips();
     } else if (m.type === 'ring') {
+      // After a reconnect the server repeats a ring that is still waiting; show each one once.
+      if (m.id && m.id === lastRingId) return;
+      lastRingId = m.id;
+      if (outgoingCall && m.from === outgoingCall.to) {
+        // Both people rang each other at the same moment: just connect them.
+        lobbySend({ type: 'accept', to: m.from, room: m.room });
+        joinCall(m.room);
+        return;
+      }
       incomingCall = m;
       document.getElementById('ring-from').textContent = `${m.from} is calling you…`;
       document.getElementById('ring-banner').classList.add('open');
       startRingFeedback();
-    } else if (m.type === 'accept' && m.room) {
-      window.location.href = `/call/${encodeURIComponent(m.room)}`;
+      clearTimeout(incomingTimer);
+      incomingTimer = setTimeout(closeIncoming, RING_MS);
+    } else if (m.type === 'cancel') {
+      if (incomingCall && incomingCall.from === m.from) {
+        closeIncoming();
+        document.getElementById('status').textContent = `Missed call from ${m.from}`;
+      }
+    } else if (m.type === 'accept') {
+      if (outgoingCall && outgoingCall.room === m.room) joinCall(m.room);
     } else if (m.type === 'decline') {
-      document.getElementById('status').textContent = `${m.from} declined the call`;
+      if (outgoingCall && outgoingCall.to === m.from) finishOutgoing(`${outgoingCall.name} declined the call`);
+    } else if (m.type === 'unavailable') {
+      if (outgoingCall && outgoingCall.to === m.from) {
+        document.getElementById('out-text').textContent = `${outgoingCall.name} doesn't have SmartASL open. Still trying…`;
+      }
     }
   };
 }
-function acceptIncoming() {
+function lobbySend(obj) {
+  if (lobbyWS && lobbyWS.readyState === WebSocket.OPEN) lobbyWS.send(JSON.stringify(obj));
+  else lobbyQueue.push(obj);
+}
+// A phone that changes network or wakes up can hold a dead connection without being told.
+setInterval(() => {
+  if (!lobbyWS || lobbyWS.readyState !== WebSocket.OPEN) return;
+  if (Date.now() - lobbyLastHeard > 35000) connectLobby();
+  else lobbySend({ type: 'ping' });
+}, 12000);
+window.addEventListener('online', connectLobby);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && lobbyWS && lobbyWS.readyState > WebSocket.OPEN) connectLobby();
+});
+window.addEventListener('pagehide', () => { if (outgoingCall) closeOutgoing(); });
+function joinCall(room) {
+  clearTimeout(outgoingTimer);
+  outgoingCall = null;
+  document.getElementById('out-banner').classList.remove('open');
+  window.location.href = `/call/${encodeURIComponent(room)}`;
+}
+function finishOutgoing(text) {
+  clearTimeout(outgoingTimer);
+  outgoingCall = null;
+  document.getElementById('out-text').textContent = text;
+  document.getElementById('out-btn').textContent = 'Close';
+  document.getElementById('status').textContent = text;
+}
+function closeOutgoing() {
+  if (outgoingCall) {
+    lobbySend({ type: 'cancel', to: outgoingCall.to });
+    finishOutgoing('Call cancelled');
+  }
+  document.getElementById('out-banner').classList.remove('open');
+}
+function closeIncoming() {
   stopRingFeedback();
+  clearTimeout(incomingTimer);
+  incomingCall = null;
+  document.getElementById('ring-banner').classList.remove('open');
+}
+function acceptIncoming() {
   if (!incomingCall) return;
   const { from, room } = incomingCall;
-  document.getElementById('ring-banner').classList.remove('open');
-  if (lobbyWS && lobbyWS.readyState === WebSocket.OPEN) {
-    lobbyWS.send(JSON.stringify({ type: 'accept', to: from, room }));
-  }
+  closeIncoming();
+  lobbySend({ type: 'accept', to: from, room });
   window.location.href = `/call/${encodeURIComponent(room)}`;
 }
 function declineIncoming() {
-  stopRingFeedback();
-  if (incomingCall && lobbyWS && lobbyWS.readyState === WebSocket.OPEN) {
-    lobbyWS.send(JSON.stringify({ type: 'decline', to: incomingCall.from }));
-  }
-  incomingCall = null;
-  document.getElementById('ring-banner').classList.remove('open');
+  if (incomingCall) lobbySend({ type: 'decline', to: incomingCall.from });
+  closeIncoming();
 }
 function renderChips() {
   const box = document.getElementById('recent-chips');
@@ -478,19 +549,25 @@ function roomSlug(name) {
 function ringUser() {
   const target = document.getElementById('callee-name').value.trim();
   if (!target) return;
+  if (target.toLowerCase() === getMyName().toLowerCase()) {
+    closeCallModal();
+    document.getElementById('status').textContent = "That's your own name — enter who you want to call";
+    return;
+  }
   saveRecent(target);
   const room = [roomSlug(getMyName()), roomSlug(target)].sort().join('-');
-  if (lobbyWS && lobbyWS.readyState === WebSocket.OPEN) {
-    lobbyWS.send(JSON.stringify({ type: 'ring', to: target.toLowerCase(), room }));
-  }
-  fetch('/api/push/ring', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ to: target.toLowerCase(), from: getMyName(), room }),
-  }).catch(() => {});
+  outgoingCall = { to: target.toLowerCase(), name: target, room };
+  lobbySend({ type: 'ring', id: `${getMyName()}-${Date.now()}`, to: outgoingCall.to, room });
   closeCallModal();
   document.getElementById('status').textContent = `Ringing ${target}…`;
-  setTimeout(() => { window.location.href = `/call/${encodeURIComponent(room)}`; }, 1200);
+  document.getElementById('out-text').textContent = `Ringing ${target}…`;
+  document.getElementById('out-btn').textContent = 'Cancel';
+  document.getElementById('out-banner').classList.add('open');
+  clearTimeout(outgoingTimer);
+  outgoingTimer = setTimeout(() => {
+    lobbySend({ type: 'cancel', to: outgoingCall.to });
+    finishOutgoing(`${target} didn't answer`);
+  }, RING_MS);
 }
 function textAndCall() {
   const name = document.getElementById('callee-name').value.trim() || 'Conrad';

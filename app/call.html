@@ -77,7 +77,11 @@
 const room = decodeURIComponent(location.pathname.split('/call/')[1] || 'conrad');
 document.getElementById('room-label').textContent = 'Room: ' + room;
 
-let mode = 'nzsl', localStream = null, pc = null, ws = null, wsReconnectTimer = null;
+let mode = 'nzsl', localStream = null, pc = null, ws = null, wsNext = null, wsRetryTimer = null, wsRefreshTimer = null, wsRetries = 0, wsLastHeard = 0, ended = false;
+let peerId = null, peerHungUp = false, remoteStream = null, callSid = null, madeOffer = false, pendingIce = [], outbox = [];
+const myId = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
+// Cloud Run cuts every connection at 5 minutes, so a new one is opened before that.
+const WS_REFRESH_MS = 240000;
 let autoSign = true, autoBusy = false, autoFrames = [], lastMotionAt = 0, signStartedAt = 0, prevTiny = null;
 const recCanvas = document.createElement('canvas');
 const recCtx = recCanvas.getContext('2d');
@@ -123,65 +127,166 @@ async function shareLink() {
 }
 
 function sendWS(obj) {
-  if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj));
+  if (ws && ws.readyState === WebSocket.OPEN) { ws.send(JSON.stringify(obj)); return; }
+  // Words must not be lost while reconnecting. Captions are cumulative, so only the latest is kept.
+  if (obj.type === 'caption') outbox = outbox.filter(m => m.type !== 'caption');
+  if (obj.type === 'caption' || obj.type === 'sign_translation') outbox.push(obj);
 }
 
-function createPC() {
+function setStatus(text) { document.getElementById('status').textContent = text; }
+
+function showRemote() {
+  const rv = document.getElementById('remote-vid');
+  if (!remoteStream || rv.srcObject === remoteStream) return;
+  rv.srcObject = remoteStream;
+  rv.play().catch(() => {});
+}
+
+function clearRemote() {
+  document.getElementById('remote-vid').srcObject = null;
+  const img = document.getElementById('remote-img');
+  img.removeAttribute('src');
+  img.style.display = 'none';
+}
+
+function closePC() {
   if (pc) { try { pc.close(); } catch (_) {} }
-  pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
-  if (localStream) localStream.getTracks().forEach(t => pc.addTrack(t, localStream));
-  pc.ontrack = (e) => {
-    const rv = document.getElementById('remote-vid');
-    rv.srcObject = e.streams[0];
-    rv.play().catch(() => {});
+  pc = null; webrtcLive = false; remoteStream = null; callSid = null; madeOffer = false; pendingIce = [];
+}
+
+function createPC(sid) {
+  closePC();
+  callSid = sid;
+  const me = pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
+  if (localStream) localStream.getTracks().forEach(t => me.addTrack(t, localStream));
+  me.ontrack = (e) => {
+    if (me !== pc) return;
+    remoteStream = e.streams[0];
+    showRemote();
   };
-  pc.oniceconnectionstatechange = () => {
-    webrtcLive = (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed');
-    document.getElementById('remote-img').style.display = webrtcLive ? 'none' : (peerCount >= 2 ? 'block' : 'none');
+  me.oniceconnectionstatechange = () => {
+    if (me !== pc) return;
+    const state = me.iceConnectionState;
+    webrtcLive = (state === 'connected' || state === 'completed');
+    if (webrtcLive) {
+      showRemote();
+      document.getElementById('remote-img').style.display = 'none';
+    } else if (peerCount < 2 && (state === 'disconnected' || state === 'failed')) {
+      clearRemote();
+      setStatus('Other person lost connection — waiting for them…');
+    } else if (state === 'failed' && madeOffer) {
+      startOffer();
+    }
   };
-  pc.onicecandidate = (e) => { if (e.candidate) sendWS({ type: 'ice', candidate: e.candidate }); };
+  me.onicecandidate = (e) => { if (e.candidate && me === pc) sendWS({ type: 'ice', sid, candidate: e.candidate }); };
+  return me;
+}
+
+async function startOffer() {
+  const sid = myId + '-' + Date.now();
+  const me = createPC(sid);
+  madeOffer = true;
+  const offer = await me.createOffer();
+  if (me !== pc) return;
+  await me.setLocalDescription(offer);
+  if (me === pc) sendWS({ type: 'offer', id: myId, sid, sdp: offer });
+}
+
+async function acceptOffer(msg) {
+  // Both sides offered at once: the higher id wins, the other side answers.
+  if (madeOffer && pc && pc.signalingState === 'have-local-offer' && myId > (msg.id || '')) return;
+  peerId = msg.id;
+  const me = createPC(msg.sid);
+  await me.setRemoteDescription(msg.sdp);
+  await flushIce(me);
+  const ans = await me.createAnswer();
+  if (me !== pc) return;
+  await me.setLocalDescription(ans);
+  if (me === pc) sendWS({ type: 'answer', id: myId, sid: msg.sid, sdp: ans });
+}
+
+async function flushIce(me) {
+  while (me === pc && pendingIce.length) {
+    try { await me.addIceCandidate(pendingIce.shift()); } catch (_) {}
+  }
 }
 
 function connectWS() {
-  if (wsReconnectTimer) { clearTimeout(wsReconnectTimer); wsReconnectTimer = null; }
-  if (ws) { try { ws.onclose = null; ws.close(); } catch (_) {} }
+  clearTimeout(wsRetryTimer);
+  clearTimeout(wsRefreshTimer);
+  if (ended || wsNext) return;
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  ws = new WebSocket(`${proto}//${location.host}/ws/call/${encodeURIComponent(room)}`);
-  ws.onopen = () => { document.getElementById('status').textContent = 'Ready — waiting for other person…'; };
-  ws.onerror = () => { document.getElementById('status').textContent = 'Reconnecting…'; };
-  ws.onclose = () => {
-    document.getElementById('status').textContent = 'Reconnecting…';
-    wsReconnectTimer = setTimeout(connectWS, 2000);
+  const next = wsNext = new WebSocket(`${proto}//${location.host}/ws/call/${encodeURIComponent(room)}?cid=${myId}`);
+  const giveUp = setTimeout(() => next.close(), 10000);
+  next.onopen = () => {
+    clearTimeout(giveUp);
+    wsNext = null;
+    if (ended) { next.close(); return; }
+    const old = ws;
+    ws = next;
+    wsRetries = 0;
+    wsLastHeard = Date.now();
+    // The old connection stays open briefly so messages already on their way still arrive.
+    if (old) setTimeout(() => old.close(), 3000);
+    wsRefreshTimer = setTimeout(connectWS, WS_REFRESH_MS);
+    outbox.splice(0).forEach(sendWS);
   };
-  ws.onmessage = async (ev) => {
+  next.onclose = () => {
+    clearTimeout(giveUp);
+    if (wsNext === next) wsNext = null;
+    else if (ws === next) ws = null;
+    else return;
+    if (ended) return;
+    if (!ws) setStatus('Reconnecting…');
+    clearTimeout(wsRetryTimer);
+    wsRetryTimer = setTimeout(connectWS, Math.min(8000, 500 * 2 ** wsRetries++));
+  };
+  next.onmessage = async (ev) => {
+    wsLastHeard = Date.now();
     const msg = JSON.parse(ev.data);
+    if (ended) return;
     if (msg.type === 'peer_count') {
       peerCount = msg.count;
-      document.getElementById('status').textContent = msg.count >= 2
-        ? `Connected (${msg.count} in room)`
-        : 'Waiting — tap Invite to send link to other person';
-      if (msg.count < 2) document.getElementById('remote-img').style.display = 'none';
+      if (peerCount >= 2) {
+        setStatus(`Connected (${peerCount} in room)`);
+      } else if (webrtcLive) {
+        setStatus('Connected — other person is reconnecting…');
+      } else {
+        clearRemote();
+        setStatus(peerHungUp ? 'The other person hung up' : 'Waiting — tap Invite to send link to other person');
+      }
+    } else if (msg.type === 'hangup') {
+      if (peerId && msg.id !== peerId) return;
+      peerHungUp = true;
+      peerId = null;
+      closePC();
+      clearRemote();
+      setStatus('The other person hung up');
     } else if (msg.type === 'frame') {
-      if (!webrtcLive) {
+      if (!webrtcLive && !peerHungUp) {
         const img = document.getElementById('remote-img');
         img.src = msg.data;
         img.style.display = 'block';
       }
     } else if (msg.type === 'peer_joined') {
-      createPC();
-      const offer = await pc.createOffer();
-      await pc.setLocalDescription(offer);
-      sendWS({ type: 'offer', sdp: offer });
+      peerHungUp = false;
+      // Same page back after a dropped server connection: the video never stopped, so leave it alone.
+      if (msg.id === peerId && webrtcLive) return;
+      peerId = msg.id;
+      await startOffer();
     } else if (msg.type === 'offer') {
-      if (!pc) createPC();
-      await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
-      const ans = await pc.createAnswer();
-      await pc.setLocalDescription(ans);
-      sendWS({ type: 'answer', sdp: ans });
-    } else if (msg.type === 'answer' && pc) {
-      await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
-    } else if (msg.type === 'ice' && pc && msg.candidate) {
-      try { await pc.addIceCandidate(new RTCIceCandidate(msg.candidate)); } catch (_) {}
+      peerHungUp = false;
+      await acceptOffer(msg);
+    } else if (msg.type === 'answer') {
+      if (!pc || msg.sid !== callSid || pc.signalingState !== 'have-local-offer') return;
+      const me = pc;
+      peerId = msg.id;
+      await me.setRemoteDescription(msg.sdp);
+      await flushIce(me);
+    } else if (msg.type === 'ice') {
+      if (!pc || msg.sid !== callSid || !msg.candidate) return;
+      if (!pc.remoteDescription) { pendingIce.push(msg.candidate); return; }
+      try { await pc.addIceCandidate(msg.candidate); } catch (_) {}
     } else if (msg.type === 'caption') {
       document.getElementById('feed-who').textContent = 'Other person speaking (Live Captions)';
       document.getElementById('feed-text').textContent = msg.text;
@@ -192,6 +297,17 @@ function connectWS() {
     }
   };
 }
+
+// A phone that changes network or wakes up can hold a dead connection without being told.
+setInterval(() => {
+  if (!ws || ended) return;
+  if (Date.now() - wsLastHeard > 25000) connectWS();
+  else sendWS({ type: 'ping' });
+}, 8000);
+window.addEventListener('online', connectWS);
+document.addEventListener('visibilitychange', () => { if (!document.hidden && !ws) connectWS(); });
+window.addEventListener('pagehide', leaveCall);
+window.addEventListener('pageshow', (e) => { if (e.persisted) location.reload(); });
 
 async function init() {
   try {
@@ -337,12 +453,22 @@ function toggleMic() {
   }
 }
 
-function endCall() {
+function leaveCall() {
+  if (ended) return;
+  sendWS({ type: 'hangup', id: myId });
+  ended = true;
   listening = false;
   if (recognition) { try { recognition.stop(); } catch (_) {} }
-  if (pc) { try { pc.close(); } catch (_) {} }
+  closePC();
+  clearRemote();
   if (ws) { try { ws.close(); } catch (_) {} }
+  if (wsNext) { try { wsNext.close(); } catch (_) {} }
   if (localStream) localStream.getTracks().forEach(t => t.stop());
+  document.getElementById('local-vid').srcObject = null;
+}
+
+function endCall() {
+  leaveCall();
   window.location.href = '/';
 }
 
