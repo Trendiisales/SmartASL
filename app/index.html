@@ -331,7 +331,7 @@ connectLobby();
 startCam(); }
 
 function toggleRec() {
-  if (!stream) return let lobbyWS = null, onlineUsers = [], incomingCall = null;
+  if (!stream) return startCam();
 function getMyName() {
   let n = localStorage.getItem('smartasl_myname');
   if (!n) { n = 'user-' + Math.floor(100 + Math.random() * 900); localStorage.setItem('smartasl_myname', n); }
