@@ -127,9 +127,7 @@
 </div>
 
 <script>
-let mode = 'nzsl', facing = 'user', stream = null, autoSign = true, autoBusy = false, autoSegment = null, autoQueue = [], lastMotion = 0, lastMotionAt = 0, prevTiny = null, autoSpeak = true, lastText = '';
-const AUTO_FPS = 15;          // The model was trained on 15 frames per second.
-const AUTO_MAX_FRAMES = 150;  // The server reads at most 150 frames per request.
+let mode = 'nzsl', facing = 'user', stream = null, autoSign = true, autoBusy = false, autoFrames = [], lastMotionAt = 0, signStartedAt = 0, prevTiny = null, autoSpeak = true, lastText = '';
 const recCanvas = document.createElement('canvas');
 const recCtx = recCanvas.getContext('2d');
 const tinyCanvas = document.createElement('canvas');
@@ -242,7 +240,7 @@ function toggleAutoSign() {
   const btn = document.getElementById('rec-btn');
   btn.classList.toggle('recording', autoSign);
   btn.textContent = autoSign ? 'AUTO' : 'PAUSED';
-  if (!autoSign) autoSegment = null;
+  if (!autoSign) { autoFrames = []; signStartedAt = 0; }
   document.getElementById('status').textContent = autoSign ? 'Auto-sign ON — just sign' : 'Auto-sign paused';
 }
 
@@ -258,7 +256,9 @@ function measureMotion(videoEl) {
   return diff / (data.length / 16) / 3;
 }
 
-function newAutoSegment() { return { frames: [], motion: [] }; }
+const AUTO_FPS = 15;          // The model was trained on 15 frames per second.
+const AUTO_MAX_FRAMES = 150;  // The server reads at most 150 frames per request.
+let autoMotion = [], autoQueue = [], lastMotion = 0;  // autoMotion[i] is the motion level when autoFrames[i] was grabbed.
 
 function grabAutoFrame(videoEl) {
   const w = Math.min(480, videoEl.videoWidth);
@@ -266,30 +266,27 @@ function grabAutoFrame(videoEl) {
   if (recCanvas.width !== w || recCanvas.height !== h) { recCanvas.width = w; recCanvas.height = h; }
   recCtx.drawImage(videoEl, 0, 0, w, h);
   // Keep the promise, not the finished image, so a slow encode cannot reorder frames or leak into the next sentence.
-  autoSegment.frames.push(new Promise(done => recCanvas.toBlob(done, 'image/jpeg', 0.72)));
-  autoSegment.motion.push(lastMotion);
+  autoFrames.push(new Promise(done => recCanvas.toBlob(done, 'image/jpeg', 0.72)));
+  autoMotion.push(lastMotion);
 }
 
-// Signing that fills a whole request is cut at its stillest moment in the second half; the rest starts the next segment.
-function splitAutoSegment() {
-  const { frames, motion } = autoSegment;
-  let cut = frames.length, stillest = Infinity;
-  for (let i = Math.floor(frames.length / 2); i + 2 < frames.length; i++) {
-    const level = motion[i - 2] + motion[i - 1] + motion[i] + motion[i + 1] + motion[i + 2];
-    if (level <= stillest) { stillest = level; cut = i + 1; }
-  }
-  const rest = { frames: frames.splice(cut), motion: motion.splice(cut) };
-  queueAutoSegment();
-  autoSegment = rest;
-}
-
-function queueAutoSegment() {
-  autoQueue.push({ frames: autoSegment.frames, mode });
-  autoSegment = null;
+function queueAutoFrames(count) {
+  autoQueue.push({ frames: autoFrames.splice(0, count), mode });
+  autoMotion.splice(0, count);
   sendAutoQueue();
 }
 
-// Sends one segment at a time, so translations come back in the order they were signed.
+// Signing that fills a whole request is cut at its stillest moment in the second half; the rest stays for the next request.
+function stillestCut() {
+  let cut = autoFrames.length, stillest = Infinity;
+  for (let i = Math.floor(autoFrames.length / 2); i + 2 < autoFrames.length; i++) {
+    const level = autoMotion[i - 2] + autoMotion[i - 1] + autoMotion[i] + autoMotion[i + 1] + autoMotion[i + 2];
+    if (level <= stillest) { stillest = level; cut = i + 1; }
+  }
+  return cut;
+}
+
+// Sends one request at a time, so translations come back in the order they were signed.
 async function sendAutoQueue() {
   if (autoBusy) return;
   autoBusy = true;
@@ -310,22 +307,25 @@ setInterval(() => {
   lastMotion = measureMotion(v);
   if (lastMotion > 7.5) {
     lastMotionAt = now;
-    if (!autoSegment) {
-      autoSegment = newAutoSegment();
+    if (!signStartedAt) {
+      signStartedAt = now;
+      autoFrames = [];
+      autoMotion = [];
       grabAutoFrame(v);
       document.getElementById('status').textContent = 'Detecting signing (' + mode.toUpperCase() + ')…';
     }
-  } else if (autoSegment && now - lastMotionAt >= 900) {
-    queueAutoSegment();
+  } else if (signStartedAt && now - lastMotionAt >= 900) {
+    signStartedAt = 0;
+    queueAutoFrames(autoFrames.length);
   }
 }, 100);
 
 setInterval(() => {
-  if (!autoSegment || !stream) return;
+  if (!signStartedAt || !stream) return;
   const v = document.getElementById('cam');
   if (!v || !v.videoWidth || !v.videoHeight) return;
   grabAutoFrame(v);
-  if (autoSegment.frames.length >= AUTO_MAX_FRAMES) splitAutoSegment();
+  if (autoFrames.length >= AUTO_MAX_FRAMES) queueAutoFrames(stillestCut());
 }, 1000 / AUTO_FPS);
 
 async function sendAutoBatch(batch, batchMode) {
