@@ -127,6 +127,7 @@ The two-stage run above used 134 of the 1,749 FLEURS-ASL sentences. These two sc
 ```bash
 .venv/bin/python tools/extract_all.py --workers 3   # hours; safe to stop and restart
 .venv/bin/python tools/train_asl.py                 # add --resume to carry on after an interruption
+tools/run_training.sh                               # or this, on a Mac with 16 GB of memory
 ```
 
 `train_asl.py` trains on about 1,050 sentences, picks the best epoch on 80 others, then scores the base model, the previous ASL checkpoint and the new one on the same 558 test sentences. It writes `finetuned/checkpoint-asl-full/` and `finetuned/report-asl-full.json`, and leaves `finetuned/checkpoint-asl/`, which the app uses, as it is.
