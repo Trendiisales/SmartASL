@@ -14,6 +14,7 @@ fi
 
 echo "Deploying $SERVICE to Cloud Run ($REGION, project=$PROJECT, L4 GPU, scale-to-zero)..."
 gcloud run deploy "$SERVICE" \
+  --quiet \
   --project "$PROJECT" \
   --region "$REGION" \
   --source "$ROOT" \

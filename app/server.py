@@ -9,7 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "shubert-demo"), str(ROOT / "vendor/fairseq-0.12.2")]
 
-from fastapi import FastAPI, File, Form, Request, UploadFile
+from fastapi import FastAPI, File, Form, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 import uvicorn
 
@@ -18,6 +18,7 @@ from sign2speech import Translator, DEV
 app = FastAPI(title="NZSL / ASL Sign-to-Speech")
 _lock = threading.Lock()
 _translators = {}
+_rooms: dict[str, set[WebSocket]] = {}
 _default_ckpt = os.environ.get("SIGN_CHECKPOINT", "nzsl")
 
 
@@ -59,6 +60,36 @@ def icon_180():
 @app.get("/install", response_class=HTMLResponse)
 def install_page():
     return (Path(__file__).parent / "install.html").read_text(encoding="utf-8")
+
+
+@app.get("/call/{room}", response_class=HTMLResponse)
+def call_page(room: str):
+    return (Path(__file__).parent / "call.html").read_text(encoding="utf-8")
+
+
+@app.websocket("/ws/call/{room}")
+async def call_ws(ws: WebSocket, room: str):
+    await ws.accept()
+    peers = _rooms.setdefault(room, set())
+    for p in list(peers):
+        try:
+            await p.send_json({"type": "peer_joined"})
+        except Exception:
+            peers.discard(p)
+    peers.add(ws)
+    try:
+        while True:
+            data = await ws.receive_text()
+            for p in list(peers):
+                if p is not ws:
+                    try:
+                        await p.send_text(data)
+                    except Exception:
+                        peers.discard(p)
+    except WebSocketDisconnect:
+        peers.discard(ws)
+        if not peers:
+            _rooms.pop(room, None)
 
 
 @app.get("/install/iphone.mobileconfig")
