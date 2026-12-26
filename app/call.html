@@ -22,6 +22,7 @@
     .seg button.active { background:var(--accent); color:#042f2e; }
     .stage { position:relative; width:100%; flex:1; min-height:42dvh; max-height:54dvh; background:#000; border-radius:18px; overflow:hidden; }
     #remote-vid { width:100%; height:100%; object-fit:contain; background:#000; }
+    #remote-img { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; background:#000; display:none; }
     #local-vid { position:absolute; bottom:10px; right:10px; width:104px; height:140px; object-fit:cover; border-radius:12px;
                  border:2px solid rgba(255,255,255,.35); transform:scaleX(-1); background:#111; }
     .badge { position:absolute; top:10px; left:10px; background:rgba(0,0,0,.65); backdrop-filter:blur(8px); padding:5px 10px; border-radius:999px; font-size:12px; font-weight:600; }
@@ -52,6 +53,7 @@
 
   <div class="stage">
     <video id="remote-vid" autoplay playsinline></video>
+    <img id="remote-img" alt="Remote video">
     <video id="local-vid" autoplay playsinline muted></video>
     <div class="badge" id="status">Connecting…</div>
     <button class="share" onclick="shareLink()">Invite</button>
@@ -74,7 +76,18 @@ const room = decodeURIComponent(location.pathname.split('/call/')[1] || 'conrad'
 document.getElementById('room-label').textContent = 'Room: ' + room;
 
 let mode = 'nzsl', localStream = null, pc = null, ws = null, recorder = null, chunks = [], recording = false;
-let recognition = null, listening = false, finalTranscript = '', lastSpoken = '';
+let recognition = null, listening = false, finalTranscript = '', lastSpoken = '', peerCount = 1, webrtcLive = false;
+const snapCanvas = document.createElement('canvas');
+const snapCtx = snapCanvas.getContext('2d');
+setInterval(() => {
+  if (peerCount < 2 || webrtcLive || !localStream) return;
+  const v = document.getElementById('local-vid');
+  if (!v.videoWidth || !v.videoHeight) return;
+  const w = 320, h = Math.round(320 * (v.videoHeight / v.videoWidth));
+  snapCanvas.width = w; snapCanvas.height = h;
+  snapCtx.drawImage(v, 0, 0, w, h);
+  sendWS({ type: 'frame', data: snapCanvas.toDataURL('image/jpeg', 0.55) });
+}, 220);
 
 function setMode(m) {
   mode = m;
@@ -109,8 +122,13 @@ function createPC() {
   pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
   if (localStream) localStream.getTracks().forEach(t => pc.addTrack(t, localStream));
   pc.ontrack = (e) => {
-    document.getElementById('remote-vid').srcObject = e.streams[0];
-    document.getElementById('status').textContent = 'Connected';
+    const rv = document.getElementById('remote-vid');
+    rv.srcObject = e.streams[0];
+    rv.play().catch(() => {});
+  };
+  pc.oniceconnectionstatechange = () => {
+    webrtcLive = (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed');
+    document.getElementById('remote-img').style.display = webrtcLive ? 'none' : (peerCount >= 2 ? 'block' : 'none');
   };
   pc.onicecandidate = (e) => { if (e.candidate) sendWS({ type: 'ice', candidate: e.candidate }); };
 }
@@ -134,9 +152,17 @@ async function init() {
   ws.onmessage = async (ev) => {
     const msg = JSON.parse(ev.data);
     if (msg.type === 'peer_count') {
+      peerCount = msg.count;
       document.getElementById('status').textContent = msg.count >= 2
         ? `Connected (${msg.count} in room)`
         : 'Waiting — tap Invite to send link to other person';
+      if (msg.count < 2) document.getElementById('remote-img').style.display = 'none';
+    } else if (msg.type === 'frame') {
+      if (!webrtcLive) {
+        const img = document.getElementById('remote-img');
+        img.src = msg.data;
+        img.style.display = 'block';
+      }
     } else if (msg.type === 'peer_joined') {
       createPC();
       const offer = await pc.createOffer();
