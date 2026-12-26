@@ -231,6 +231,45 @@ async def translate(
         tmp_path.unlink(missing_ok=True)
 
 
+@app.post("/api/translate_frames")
+async def translate_frames(
+    frames: list[UploadFile] = File(...),
+    checkpoint: str = Form(default="nzsl"),
+):
+    import cv2
+    import numpy as np
+    if checkpoint not in ("nzsl", "asl", "base"):
+        return JSONResponse({"error": "invalid checkpoint"}, status_code=400)
+    if len(frames) < 4:
+        return JSONResponse({"error": "recording too short — sign for at least 1 second"}, status_code=400)
+    imgs = []
+    target_shape = None
+    for f in frames[:150]:
+        raw = await f.read()
+        if not raw:
+            continue
+        arr = np.frombuffer(raw, dtype=np.uint8)
+        bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        if bgr is None:
+            continue
+        rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+        if target_shape is None:
+            target_shape = (rgb.shape[1], rgb.shape[0])
+        elif (rgb.shape[1], rgb.shape[0]) != target_shape:
+            rgb = cv2.resize(rgb, target_shape)
+        imgs.append(rgb)
+    if len(imgs) < 4:
+        return JSONResponse({"error": "could not decode camera frames"}, status_code=400)
+    try:
+        stack = np.stack(imgs, axis=0)
+        with _lock:
+            tr = get_translator(checkpoint)
+            text, timings = tr.translate_frames(stack, fps=12.0)
+        return {"text": text, "timings": timings, "checkpoint": checkpoint}
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--checkpoint", default=_default_ckpt)

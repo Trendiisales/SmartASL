@@ -122,7 +122,9 @@
 </div>
 
 <script>
-let mode = 'nzsl', facing = 'user', stream = null, recorder = null, chunks = [], recording = false, autoSpeak = true, lastText = '';
+let mode = 'nzsl', facing = 'user', stream = null, frameTimer = null, recordedFrames = [], recording = false, autoSpeak = true, lastText = '';
+const recCanvas = document.createElement('canvas');
+const recCtx = recCanvas.getContext('2d');
 let recognition = null, listening = false, finalTranscript = '';
 
 function toggleMic() {
@@ -224,47 +226,47 @@ function flipCam() {
   startCam();
 }
 
+function grabFrame(videoEl) {
+  if (!videoEl || !videoEl.videoWidth || !videoEl.videoHeight) return;
+  if (recordedFrames.length >= 120) return;
+  const w = Math.min(480, videoEl.videoWidth);
+  const h = Math.round(w * (videoEl.videoHeight / videoEl.videoWidth));
+  if (recCanvas.width !== w || recCanvas.height !== h) { recCanvas.width = w; recCanvas.height = h; }
+  recCtx.drawImage(videoEl, 0, 0, w, h);
+  recCanvas.toBlob(b => { if (b) recordedFrames.push(b); }, 'image/jpeg', 0.75);
+}
+
 function toggleRec() {
   if (!stream) return startCam();
   const btn = document.getElementById('rec-btn');
+  const v = document.getElementById('cam');
   if (!recording) {
-    chunks = [];
-    let opts = {};
-    if (typeof MediaRecorder !== 'undefined') {
-      if (MediaRecorder.isTypeSupported('video/mp4')) opts = { mimeType: 'video/mp4' };
-      else if (MediaRecorder.isTypeSupported('video/webm')) opts = { mimeType: 'video/webm' };
-    }
-    try {
-      recorder = new MediaRecorder(stream, opts);
-    } catch (_) {
-      recorder = new MediaRecorder(stream);
-    }
-    recorder.ondataavailable = e => { if (e.data.size > 0) chunks.push(e.data); };
-    recorder.onstop = sendClip;
-    recorder.start();
+    recordedFrames = [];
+    grabFrame(v);
+    frameTimer = setInterval(() => grabFrame(v), 83);
     recording = true;
     btn.classList.add('recording');
     btn.textContent = 'STOP';
     document.getElementById('status').textContent = 'Recording (' + mode.toUpperCase() + ')…';
   } else {
     recording = false;
+    if (frameTimer) { clearInterval(frameTimer); frameTimer = null; }
     btn.classList.remove('recording');
     btn.textContent = 'REC';
     btn.disabled = true;
     document.getElementById('status').textContent = 'Translating…';
-    recorder.stop();
+    setTimeout(sendClip, 120);
   }
 }
 
 async function sendClip() {
   const btn = document.getElementById('rec-btn');
   try {
-    const mime = chunks[0]?.type || 'video/mp4';
-    const ext = mime.includes('webm') ? 'webm' : 'mp4';
+    if (recordedFrames.length < 4) throw new Error('Recording too short — sign for at least 1 second');
     const fd = new FormData();
-    fd.append('video', new Blob(chunks, { type: mime }), 'sign.' + ext);
+    recordedFrames.forEach((b, i) => fd.append('frames', b, `f${i}.jpg`));
     fd.append('checkpoint', mode);
-    const r = await fetch('/api/translate', { method: 'POST', body: fd });
+    const r = await fetch('/api/translate_frames', { method: 'POST', body: fd });
     const j = await r.json();
     if (!r.ok) throw new Error(j.error || 'Server error');
     const txt = (j.text || '').trim();

@@ -54,24 +54,17 @@ class Translator:
             hand_model_path=str(W / "hand_landmarker.task"),
         )
 
-    def __call__(self, video, start=None, end=None):
-        t = {}
-        t0 = time.time()
-        with tempfile.TemporaryDirectory() as d:
-            clip = f"{d}/c.mp4"
-            cut = (["-ss", str(start)] if start is not None else []) + (
-                ["-t", str(end - (start or 0))] if end is not None else [])
-            subprocess.run(["ffmpeg", "-v", "error", "-y", *cut, "-i", str(video), "-an",
-                            "-vf", "fps=15,scale=-2:min(720\\,ih)", "-crf", "16", clip], check=True)
-            frames = decord.VideoReader(clip)[:].asnumpy()
-        t["cut"] = time.time() - t0; t1 = time.time()
+    def translate_frames(self, frames: np.ndarray, fps: float = 15.0, cut_time: float = 0.0):
+        t = {"cut": cut_time}
+        t0 = time.time() - cut_time
+        t1 = time.time()
         lm = self.holistic.process_video(video_input=frames, save_results=False)
         t["landmarks"] = time.time() - t1; t1 = time.time()
         hand_frames = sum(1 for v in lm.values() if isinstance(v, dict) and v.get("hand_landmarks"))
         if hand_frames < 2:
             t["features"] = 0.0
             t["translate"] = 0.0
-            t["video_seconds"] = len(frames) / 15
+            t["video_seconds"] = len(frames) / fps
             t["total"] = time.time() - t0
             return "", {k: round(v, 1) for k, v in t.items()}
         left, right = HandExtractor().extract_hand_frames(frames, lm)
@@ -86,9 +79,20 @@ class Translator:
             ids = self.model.generate(**feats, max_length=512, num_beams=5, early_stopping=True,
                                       pad_token_id=self.tok.pad_token_id, eos_token_id=self.tok.eos_token_id)
         t["translate"] = time.time() - t1
-        t["video_seconds"] = len(frames) / 15
+        t["video_seconds"] = len(frames) / fps
         t["total"] = time.time() - t0
         return self.tok.decode(ids[0], skip_special_tokens=True), {k: round(v, 1) for k, v in t.items()}
+
+    def __call__(self, video, start=None, end=None):
+        t0 = time.time()
+        with tempfile.TemporaryDirectory() as d:
+            clip = f"{d}/c.mp4"
+            cut = (["-ss", str(start)] if start is not None else []) + (
+                ["-t", str(end - (start or 0))] if end is not None else [])
+            subprocess.run(["ffmpeg", "-v", "error", "-y", *cut, "-i", str(video), "-an",
+                            "-vf", "fps=15,scale=-2:min(720\\,ih)", "-crf", "16", clip], check=True)
+            frames = decord.VideoReader(clip)[:].asnumpy()
+        return self.translate_frames(frames, fps=15.0, cut_time=time.time() - t0)
 
 
 def bench(tr, n, seed):
