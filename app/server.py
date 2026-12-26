@@ -11,9 +11,11 @@ sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "shubert-demo"), str(ROOT / "ven
 
 from fastapi import FastAPI, File, Form, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse, Response
-import json, time, uuid
+from starlette.concurrency import run_in_threadpool
+import asyncio, json, time, uuid
 import uvicorn
 
+from push_store import open_store
 from sign2speech import Translator, DEV
 
 app = FastAPI(title="NZSL / ASL Sign-to-Speech")
@@ -23,39 +25,64 @@ _rooms: dict[str, dict[str, WebSocket]] = {}  # room -> {client id: socket}
 _lobby: dict[str, WebSocket] = {}
 _rings: dict[str, dict] = {}  # caller -> {"id", "to", "room", "expires", "answer"}
 _RING_TTL = 50  # seconds; slightly longer than the 45 s the caller's screen rings for
-_push_subs: dict[str, dict] = {}
+_push_store = open_store()
 _default_ckpt = os.environ.get("SIGN_CHECKPOINT", "nzsl")
-_vapid_public = os.environ.get("VAPID_PUBLIC_KEY", "").strip()
 _vapid_private = os.environ.get("VAPID_PRIVATE_KEY", "").strip()
 _vapid_subject = os.environ.get("VAPID_SUBJECT", "mailto:support@trendi.nz")
 
 
-def _send_web_push(target: str, caller: str, room: str) -> bool:
-    sub = _push_subs.get(target.strip().lower())
-    if not sub or not _vapid_private:
-        return False
+def _public_key(private_key: str) -> str:
+    """The public half of the alert key, which browsers need in order to sign up."""
+    if not private_key:
+        return ""
+    import base64
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+    from py_vapid import Vapid
+    point = Vapid.from_string(private_key).public_key.public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)
+    return base64.urlsafe_b64encode(point).decode().rstrip("=")
 
-    def _run():
+
+_vapid_public = _public_key(_vapid_private)
+
+
+def _send_web_push(target: str, caller: str, room: str) -> bool:
+    """Alert every device this person signed up. False if there are none."""
+    if not _vapid_private:
+        return False
+    try:
+        subs = _push_store.find(target)
+    except Exception as e:
+        print(f"Could not look up call alerts for {target}: {e}", flush=True)
+        return False
+    payload = json.dumps({
+        "title": f"SmartASL Call from {caller}",
+        "body": "Tap to join video call & live signing",
+        "url": f"/call/{room}",
+    })
+
+    def _run(sub: dict):
+        from pywebpush import WebPushException, webpush
         try:
-            import json
-            from pywebpush import webpush
-            payload = json.dumps({
-                "title": f"SmartASL Call from {caller}",
-                "body": "Tap to join video call & live signing",
-                "url": f"/call/{room}",
-            })
             webpush(
                 subscription_info=sub,
                 data=payload,
                 vapid_private_key=_vapid_private,
                 vapid_claims={"sub": _vapid_subject},
+                headers={"Urgency": "high"},  # wake a sleeping phone now, not at its next check
                 ttl=60,
+                timeout=10,
             )
+        except WebPushException as e:
+            if e.response is not None and e.response.status_code in (404, 410):
+                _push_store.remove(sub)  # alerts were turned off or the app was removed
+            else:
+                print(f"WebPush error for {target}: {e}", flush=True)
         except Exception as e:
             print(f"WebPush error for {target}: {e}", flush=True)
 
-    threading.Thread(target=_run, daemon=True).start()
-    return True
+    for sub in subs:
+        threading.Thread(target=_run, args=(sub,), daemon=True).start()
+    return bool(subs)
 
 
 def get_translator(ckpt: str) -> Translator:
@@ -133,6 +160,15 @@ async def _answer_ring(caller: str, msg: dict):
         _rings[caller]["answer"] = msg
 
 
+_alert_tasks: set[asyncio.Task] = set()  # asyncio itself only keeps weak references
+
+
+async def _alert_phones(target: str, caller: str, room: str, delivered: bool):
+    pushed = await run_in_threadpool(_send_web_push, target, caller, room)
+    if not delivered and not pushed:
+        await _lobby_send(caller, {"type": "unavailable", "from": target})
+
+
 async def _deliver_missed(user: str):
     """Rings and answers that happened while this person was reconnecting."""
     for caller in list(_rings):
@@ -171,9 +207,10 @@ async def lobby_ws(ws: WebSocket, username: str):
                 _rings[key] = {"id": msg.get("id"), "to": target, "room": room,
                                "expires": time.monotonic() + _RING_TTL, "answer": None}
                 delivered = await _lobby_send(target, {**msg, "room": room, "from": key})
-                pushed = _send_web_push(target, key, room)
-                if not delivered and not pushed:
-                    await ws.send_json({"type": "unavailable", "from": target})
+                # In the background, so a slow lookup can't hold up the caller's Cancel.
+                task = asyncio.create_task(_alert_phones(target, key, room, delivered))
+                _alert_tasks.add(task)
+                task.add_done_callback(_alert_tasks.discard)
             elif t == "cancel" and target:
                 _rings.pop(key, None)
                 await _lobby_send(target, {**msg, "from": key})
@@ -319,18 +356,14 @@ async def push_subscribe(request: Request):
     sub = body.get("subscription")
     if not user or not isinstance(sub, dict):
         return JSONResponse({"error": "missing username or subscription"}, status_code=400)
-    _push_subs[user] = sub
+    if not str(sub.get("endpoint") or "").startswith("https://") or not isinstance(sub.get("keys"), dict):
+        return JSONResponse({"error": "invalid subscription"}, status_code=400)
+    try:
+        await run_in_threadpool(_push_store.save, user, sub)
+    except Exception as e:
+        print(f"Could not save call alerts for {user}: {e}", flush=True)
+        return JSONResponse({"error": "could not save call alerts, please try again"}, status_code=503)
     return {"ok": True, "username": user}
-
-
-@app.post("/api/push/ring")
-async def push_ring(request: Request):
-    body = await request.json()
-    target = (body.get("to") or "").strip().lower()
-    caller = (body.get("from") or "Someone").strip()
-    room = (body.get("room") or target or "call").strip()
-    sent = _send_web_push(target, caller, room) if target else False
-    return {"ok": True, "push_sent": sent}
 
 
 @app.get("/api/health")

@@ -25,8 +25,9 @@ RUN pip install --no-cache-dir \
 COPY tools/download_weights.py /app/tools/download_weights.py
 RUN python3 /app/tools/download_weights.py
 
-# 2b. Web Push dependency (for lock-screen incoming call vibration/alerts)
-RUN pip install --no-cache-dir pywebpush
+# 2b. Lock-screen call alerts: Web Push, and Firestore to remember who signed up.
+#     mediapipe needs protobuf 4; without the pin Firestore would upgrade it.
+RUN pip install --no-cache-dir pywebpush google-cloud-firestore 'protobuf>=4.25.3,<5'
 
 # 3. App code layer (fast rebuilds when UI/server changes)
 COPY . /app

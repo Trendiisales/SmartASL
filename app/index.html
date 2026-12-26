@@ -375,7 +375,10 @@ async function registerPushSubscription(interactive) {
     if (Notification.permission !== 'granted') return;
     const pkRes = await fetch('/api/push/public-key');
     const pk = await pkRes.json();
-    if (!pk.enabled || !pk.publicKey) return;
+    if (!pk.enabled || !pk.publicKey) {
+      if (interactive && btn) btn.textContent = 'Call alerts are not set up on this server';
+      return;
+    }
     let sub = await reg.pushManager.getSubscription();
     if (!sub) {
       sub = await reg.pushManager.subscribe({
@@ -383,11 +386,12 @@ async function registerPushSubscription(interactive) {
         applicationServerKey: urlBase64ToUint8Array(pk.publicKey),
       });
     }
-    await fetch('/api/push/subscribe', {
+    const saved = await fetch('/api/push/subscribe', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ username: getMyName(), subscription: sub.toJSON() }),
     });
+    if (!saved.ok) throw new Error((await saved.json()).error);
     if (btn) btn.textContent = '✓ Call Alerts Enabled';
   } catch (e) {
     if (interactive && btn) btn.textContent = 'Alert setup error: ' + e.message;
@@ -404,6 +408,7 @@ function setMyName(v) {
   if (!clean) return;
   localStorage.setItem('smartasl_myname', clean);
   connectLobby();
+  registerPushSubscription(false); // alerts follow the new name
 }
 function connectLobby() {
   if (lobbyReconnectTimer) { clearTimeout(lobbyReconnectTimer); lobbyReconnectTimer = null; }

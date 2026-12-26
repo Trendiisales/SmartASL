@@ -12,6 +12,14 @@ if [ -z "$PROJECT" ]; then
   exit 1
 fi
 
+# Call alerts are switched on once scripts/setup-call-alerts.sh has been run.
+ALERTS=()
+if gcloud secrets versions describe 1 --secret smartasl-vapid-private --project "$PROJECT" --quiet >/dev/null 2>&1; then
+  ALERTS=(--update-secrets "VAPID_PRIVATE_KEY=smartasl-vapid-private:1" --update-env-vars "PUSH_STORE=firestore")
+else
+  echo "Note: lock-screen call alerts are off. Run ./scripts/setup-call-alerts.sh once to set them up."
+fi
+
 echo "Deploying $SERVICE to Cloud Run ($REGION, project=$PROJECT, L4 GPU, scale-to-zero)..."
 gcloud run deploy "$SERVICE" \
   --quiet \
@@ -27,7 +35,8 @@ gcloud run deploy "$SERVICE" \
   --no-gpu-zonal-redundancy \
   --min-instances 0 \
   --max-instances 1 \
-  --timeout 300
+  --timeout 300 \
+  ${ALERTS[@]+"${ALERTS[@]}"}
 
 URL=$(gcloud run services describe "$SERVICE" --project "$PROJECT" --region "$REGION" --format='value(status.url)')
 echo ""
