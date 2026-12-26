@@ -39,9 +39,15 @@ dataclasses._get_field = _compat_get_field
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT / "shubert-demo"), str(ROOT / "vendor/fairseq-0.12.2")]
 
+# By default PyTorch on a Mac keeps freed memory until it holds more than the GPU's recommended
+# limit, which swaps heavily on a 16 GB machine. Start releasing it much earlier instead.
+os.environ.setdefault("PYTORCH_MPS_HIGH_WATERMARK_RATIO", "1.0")
+os.environ.setdefault("PYTORCH_MPS_LOW_WATERMARK_RATIO", "0.6")
+
 import numpy as np
 import torch
 import torch.nn.functional as F
+from torch.utils.checkpoint import checkpoint
 from sacrebleu.metrics import BLEU, CHRF
 from sacrebleu.significance import PairedTest
 from transformers import ByT5Tokenizer
@@ -105,6 +111,41 @@ def free_memory(device):
         torch.cuda.empty_cache()
 
 
+def save_activation_memory(model, device):
+    """Recompute each ByT5 block during the backward pass instead of storing its activations.
+
+    PyTorch cannot save the Mac GPU's random state for this, so the wrapper does it: dropout
+    must be the same in both passes for the gradients to be right.
+    """
+    rng = torch.mps if device == "mps" else torch.cuda if device == "cuda" else torch
+
+    def wrap(block):
+        forward = block.forward
+
+        def wrapped(*args, **kwargs):
+            if not (block.training and torch.is_grad_enabled()):
+                return forward(*args, **kwargs)
+            saved = []
+
+            def run(*inner):
+                if not saved:
+                    saved.append(rng.get_rng_state())
+                    return forward(*inner, **kwargs)
+                current = rng.get_rng_state()
+                rng.set_rng_state(saved[0])
+                try:
+                    return forward(*inner, **kwargs)
+                finally:
+                    rng.set_rng_state(current)
+
+            return checkpoint(run, *args, use_reentrant=False, preserve_rng_state=False)
+
+        block.forward = wrapped
+
+    for block in list(model.encoder.block) + list(model.decoder.block):
+        wrap(block)
+
+
 def load_model(path, device):
     model, info = Model.from_pretrained(str(path), output_loading_info=True)
     missing = [k for k in info["missing_keys"] if k != "decoder.embed_tokens.weight"]
@@ -124,6 +165,8 @@ def translate(model, tok, rows, feat_dir, device, label):
             ids = model.generate(**to_batch(load_features(r, feat_dir), device), max_length=512, num_beams=5,
                                  early_stopping=True, pad_token_id=tok.pad_token_id, eos_token_id=tok.eos_token_id)
         hyps.append(tok.decode(ids[0], skip_special_tokens=True))
+        if device == "mps":
+            torch.mps.empty_cache()
         if i % 50 == 0:
             print(f"  [{label}] {i}/{len(rows)} translated ({time.time() - t0:.0f}s)", flush=True)
     return hyps
@@ -146,6 +189,7 @@ def train(model, tok, train_rows, dev_rows, feat_dir, out_dir, device, a):
     for name, p in model.named_parameters():
         p.requires_grad = "signhubert_adapter" not in name
     params = [p for p in model.parameters() if p.requires_grad]
+    save_activation_memory(model, device)
     print(f"Trainable: {sum(p.numel() for p in params) / 1e6:.0f}M parameters", flush=True)
 
     steps = math.ceil(len(train_rows) / a.grad_accum) * a.epochs
@@ -192,7 +236,7 @@ def train(model, tok, train_rows, dev_rows, feat_dir, out_dir, device, a):
                 feats = change_speed(load_features(r, feat_dir), rng.uniform(0.8, 1.25))
                 labels = tok(r["eng"], return_tensors="pt").input_ids.to(device)
                 with autocast(device):
-                    logits = model(**to_batch(feats, device), labels=labels).logits
+                    logits = model(**to_batch(feats, device), labels=labels, use_cache=False).logits
                 loss = F.cross_entropy(logits.float().view(-1, logits.size(-1)), labels.view(-1),
                                        label_smoothing=a.label_smoothing)
                 if not torch.isfinite(loss):
