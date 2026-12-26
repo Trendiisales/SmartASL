@@ -3,7 +3,8 @@
 Usage:
   ./app/run_app.sh [--checkpoint nzsl] [--port 8765]
 """
-import argparse, os, sys, tempfile, threading
+import argparse, asyncio, os, sys, tempfile, threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -16,7 +17,9 @@ import uvicorn
 from sign2speech import Translator, DEV
 
 app = FastAPI(title="NZSL / ASL Sign-to-Speech")
-_lock = threading.Lock()
+# All model work (loading and translating) runs on this one thread. That keeps the event loop
+# free for calls, and overlapping requests queue so the model never runs twice at once.
+_model_thread = ThreadPoolExecutor(max_workers=1, thread_name_prefix="translate")
 _translators = {}
 _rooms: dict[str, set[WebSocket]] = {}
 _lobby: dict[str, WebSocket] = {}
@@ -59,6 +62,45 @@ def get_translator(ckpt: str) -> Translator:
     if ckpt not in _translators:
         _translators[ckpt] = Translator(DEV, ckpt)
     return _translators[ckpt]
+
+
+async def _on_model_thread(fn, *args):
+    return await asyncio.get_running_loop().run_in_executor(_model_thread, fn, *args)
+
+
+def _translate_video(data: bytes, suffix: str, checkpoint: str):
+    with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
+        tmp.write(data)
+        tmp_path = Path(tmp.name)
+    try:
+        return get_translator(checkpoint)(tmp_path)
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+
+def _decode_frames(raws: list[bytes]) -> list:
+    import cv2
+    import numpy as np
+    imgs = []
+    target_shape = None
+    for raw in raws:
+        arr = np.frombuffer(raw, dtype=np.uint8)
+        bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        if bgr is None:
+            continue
+        rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+        if target_shape is None:
+            target_shape = (rgb.shape[1], rgb.shape[0])
+        elif (rgb.shape[1], rgb.shape[0]) != target_shape:
+            rgb = cv2.resize(rgb, target_shape)
+        imgs.append(rgb)
+    return imgs
+
+
+def _translate_images(imgs: list, checkpoint: str):
+    import numpy as np
+    stack = np.stack(imgs, axis=0)
+    return get_translator(checkpoint).translate_frames(stack, fps=12.0)
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -278,18 +320,11 @@ async def translate(
     data = await video.read()
     if len(data) < 500:
         return JSONResponse({"error": "recording too short"}, status_code=400)
-    with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
-        tmp.write(data)
-        tmp_path = Path(tmp.name)
     try:
-        with _lock:
-            tr = get_translator(checkpoint)
-            text, timings = tr(tmp_path)
+        text, timings = await _on_model_thread(_translate_video, data, suffix, checkpoint)
         return {"text": text, "timings": timings, "checkpoint": checkpoint}
     except Exception as e:
         return JSONResponse({"error": str(e)}, status_code=500)
-    finally:
-        tmp_path.unlink(missing_ok=True)
 
 
 @app.post("/api/translate_frames")
@@ -297,35 +332,16 @@ async def translate_frames(
     frames: list[UploadFile] = File(...),
     checkpoint: str = Form(default="nzsl"),
 ):
-    import cv2
-    import numpy as np
     if checkpoint not in ("nzsl", "asl", "base"):
         return JSONResponse({"error": "invalid checkpoint"}, status_code=400)
     if len(frames) < 4:
         return JSONResponse({"error": "recording too short — sign for at least 1 second"}, status_code=400)
-    imgs = []
-    target_shape = None
-    for f in frames[:150]:
-        raw = await f.read()
-        if not raw:
-            continue
-        arr = np.frombuffer(raw, dtype=np.uint8)
-        bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
-        if bgr is None:
-            continue
-        rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
-        if target_shape is None:
-            target_shape = (rgb.shape[1], rgb.shape[0])
-        elif (rgb.shape[1], rgb.shape[0]) != target_shape:
-            rgb = cv2.resize(rgb, target_shape)
-        imgs.append(rgb)
+    raws = [raw for f in frames[:150] if (raw := await f.read())]
+    imgs = await _on_model_thread(_decode_frames, raws)
     if len(imgs) < 4:
         return JSONResponse({"error": "could not decode camera frames"}, status_code=400)
     try:
-        stack = np.stack(imgs, axis=0)
-        with _lock:
-            tr = get_translator(checkpoint)
-            text, timings = tr.translate_frames(stack, fps=12.0)
+        text, timings = await _on_model_thread(_translate_images, imgs, checkpoint)
         return {"text": text, "timings": timings, "checkpoint": checkpoint}
     except Exception as e:
         return JSONResponse({"error": str(e)}, status_code=500)
@@ -339,5 +355,5 @@ if __name__ == "__main__":
     a = p.parse_args()
     _default_ckpt = a.checkpoint
     print(f"Preloading checkpoint '{a.checkpoint}' on {DEV}...", flush=True)
-    get_translator(a.checkpoint)
+    _model_thread.submit(get_translator, a.checkpoint).result()
     uvicorn.run(app, host=a.host, port=a.port)
