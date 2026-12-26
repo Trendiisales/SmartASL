@@ -22,7 +22,7 @@ echo "Installing Python dependencies..."
 $PIP 'numpy>=1.24,<2' 'torch>=2.2,<2.5' 'torchvision>=0.17,<0.20' \
      'transformers==4.30.2' 'accelerate>=0.30' 'mediapipe==0.10.21' \
      eva-decord opencv-python-headless scipy einops sacrebleu pillow tqdm \
-     fastapi uvicorn python-multipart
+     fastapi 'uvicorn[standard]' websockets python-multipart
 
 $PIP --no-deps 'omegaconf==2.0.6' 'hydra-core==1.0.7' 'antlr4-python3-runtime==4.8' bitarray PyYAML regex
 

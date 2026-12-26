@@ -3,7 +3,7 @@
 Usage:
   ./app/run_app.sh [--checkpoint nzsl] [--port 8765]
 """
-import argparse, os, sys, tempfile, threading
+import argparse, json, os, sys, tempfile, threading, time, uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -18,8 +18,10 @@ from sign2speech import Translator, DEV
 app = FastAPI(title="NZSL / ASL Sign-to-Speech")
 _lock = threading.Lock()
 _translators = {}
-_rooms: dict[str, set[WebSocket]] = {}
+_rooms: dict[str, dict[str, WebSocket]] = {}  # room -> {client id: socket}
 _lobby: dict[str, WebSocket] = {}
+_rings: dict[str, dict] = {}  # caller -> {"id", "to", "room", "expires", "answer"}
+_RING_TTL = 50  # seconds; slightly longer than the 45 s the caller's screen rings for
 _push_subs: dict[str, dict] = {}
 _default_ckpt = os.environ.get("SIGN_CHECKPOINT", "nzsl")
 _vapid_public = os.environ.get("VAPID_PUBLIC_KEY", "").strip()
@@ -100,6 +102,49 @@ def call_page(room: str):
     return (Path(__file__).parent / "call.html").read_text(encoding="utf-8")
 
 
+async def _lobby_send(user: str, msg: dict) -> bool:
+    """Send to someone on the home screen. False if they are not connected."""
+    sock = _lobby.get(user)
+    if sock is None:
+        return False
+    try:
+        await sock.send_json(msg)
+        return True
+    except Exception:
+        if _lobby.get(user) is sock:
+            _lobby.pop(user, None)
+        return False
+
+
+def _live_ring(caller: str) -> dict | None:
+    ring = _rings.get(caller)
+    if ring and ring["expires"] < time.monotonic():
+        _rings.pop(caller, None)
+        return None
+    return ring
+
+
+async def _answer_ring(caller: str, msg: dict):
+    """Tell the caller the outcome, or keep it until their connection is back."""
+    if await _lobby_send(caller, msg):
+        _rings.pop(caller, None)
+    else:
+        _rings[caller]["answer"] = msg
+
+
+async def _deliver_missed(user: str):
+    """Rings and answers that happened while this person was reconnecting."""
+    for caller in list(_rings):
+        ring = _live_ring(caller)
+        if not ring:
+            continue
+        if ring["answer"]:
+            if caller == user:
+                await _answer_ring(caller, ring["answer"])
+        elif ring["to"] == user:
+            await _lobby_send(user, {"type": "ring", "id": ring["id"], "to": user, "room": ring["room"], "from": caller})
+
+
 @app.websocket("/ws/lobby/{username}")
 async def lobby_ws(ws: WebSocket, username: str):
     key = username.strip().lower()
@@ -108,64 +153,89 @@ async def lobby_ws(ws: WebSocket, username: str):
 
     async def broadcast_online():
         users = sorted(_lobby.keys())
-        for u, sock in list(_lobby.items()):
-            try:
-                await sock.send_json({"type": "online", "users": users})
-            except Exception:
-                _lobby.pop(u, None)
+        for u in list(_lobby):
+            await _lobby_send(u, {"type": "online", "users": users})
 
-    await broadcast_online()
     try:
+        await broadcast_online()
+        await _deliver_missed(key)
         while True:
             msg = await ws.receive_json()
             t = msg.get("type")
             target = (msg.get("to") or "").strip().lower()
-            if t in ("ring", "accept", "decline"):
-                if t == "ring" and target:
-                    _send_web_push(target, key, msg.get("room") or key)
-                if target in _lobby:
-                    try:
-                        await _lobby[target].send_json({**msg, "from": key})
-                    except Exception:
-                        _lobby.pop(target, None)
+            if t == "ping":
+                await ws.send_json({"type": "pong"})
+            elif t == "ring" and target:
+                room = msg.get("room") or key
+                _rings[key] = {"id": msg.get("id"), "to": target, "room": room,
+                               "expires": time.monotonic() + _RING_TTL, "answer": None}
+                delivered = await _lobby_send(target, {**msg, "room": room, "from": key})
+                pushed = _send_web_push(target, key, room)
+                if not delivered and not pushed:
+                    await ws.send_json({"type": "unavailable", "from": target})
+            elif t == "cancel" and target:
+                _rings.pop(key, None)
+                await _lobby_send(target, {**msg, "from": key})
+            elif t in ("accept", "decline") and target:
+                ring = _live_ring(target)
+                if ring and ring["to"] == key:
+                    await _answer_ring(target, {**msg, "room": ring["room"], "from": key})
     except WebSocketDisconnect:
+        pass
+    finally:
         if _lobby.get(key) is ws:
             _lobby.pop(key, None)
-        await broadcast_online()
+            await broadcast_online()
 
 
 @app.websocket("/ws/call/{room}")
 async def call_ws(ws: WebSocket, room: str):
     await ws.accept()
-    peers = _rooms.setdefault(room, set())
-    for p in list(peers):
-        try:
-            await p.send_json({"type": "peer_joined"})
-        except Exception:
-            peers.discard(p)
-    peers.add(ws)
-    for p in list(peers):
-        try:
-            await p.send_json({"type": "peer_count", "count": len(peers)})
-        except Exception:
-            peers.discard(p)
+    # Each open call page has its own id, so a reconnect replaces that page's old
+    # socket instead of looking like an extra person.
+    cid = ws.query_params.get("cid") or uuid.uuid4().hex
+    peers = _rooms.setdefault(room, {})
+    peers[cid] = ws
+
+    async def send_others(text: str):
+        for other, sock in list(peers.items()):
+            if other != cid:
+                try:
+                    await sock.send_text(text)
+                except Exception:
+                    if peers.get(other) is sock:
+                        peers.pop(other, None)
+
+    async def broadcast_count():
+        for other, sock in list(peers.items()):
+            try:
+                await sock.send_json({"type": "peer_count", "count": len(peers)})
+            except Exception:
+                if peers.get(other) is sock:
+                    peers.pop(other, None)
+
     try:
+        await send_others(json.dumps({"type": "peer_joined", "id": cid}))
+        await broadcast_count()
+        # Someone who opens the call from a phone alert or link never taps Accept,
+        # so joining the room is what tells the waiting caller.
+        for caller in list(_rings):
+            ring = _live_ring(caller)
+            if ring and ring["room"] == room and not ring["answer"]:
+                await _answer_ring(caller, {"type": "accept", "room": room, "from": ring["to"]})
         while True:
             data = await ws.receive_text()
-            for p in list(peers):
-                if p is not ws:
-                    try:
-                        await p.send_text(data)
-                    except Exception:
-                        peers.discard(p)
+            if data == '{"type":"ping"}':
+                await ws.send_text('{"type":"pong"}')
+            else:
+                await send_others(data)
     except WebSocketDisconnect:
-        peers.discard(ws)
-        for p in list(peers):
-            try:
-                await p.send_json({"type": "peer_count", "count": len(peers)})
-            except Exception:
-                peers.discard(p)
-        if not peers:
+        pass
+    finally:
+        if peers.get(cid) is ws:
+            peers.pop(cid, None)
+            await broadcast_count()
+        if not peers and _rooms.get(room) is peers:
             _rooms.pop(room, None)
 
 
