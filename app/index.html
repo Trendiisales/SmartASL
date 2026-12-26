@@ -256,52 +256,85 @@ function measureMotion(videoEl) {
   return diff / (data.length / 16) / 3;
 }
 
+const AUTO_FPS = 15;          // The model was trained on 15 frames per second.
+const AUTO_MAX_FRAMES = 150;  // The server reads at most 150 frames per request.
+let autoMotion = [], autoQueue = [], lastMotion = 0;  // autoMotion[i] is the motion level when autoFrames[i] was grabbed.
+
 function grabAutoFrame(videoEl) {
   const w = Math.min(480, videoEl.videoWidth);
   const h = Math.round(w * (videoEl.videoHeight / videoEl.videoWidth));
   if (recCanvas.width !== w || recCanvas.height !== h) { recCanvas.width = w; recCanvas.height = h; }
   recCtx.drawImage(videoEl, 0, 0, w, h);
-  recCanvas.toBlob(b => { if (b && autoFrames.length < 60) autoFrames.push(b); }, 'image/jpeg', 0.72);
+  // Keep the promise, not the finished image, so a slow encode cannot reorder frames or leak into the next sentence.
+  autoFrames.push(new Promise(done => recCanvas.toBlob(done, 'image/jpeg', 0.72)));
+  autoMotion.push(lastMotion);
 }
 
+function queueAutoFrames(count) {
+  autoQueue.push({ frames: autoFrames.splice(0, count), mode });
+  autoMotion.splice(0, count);
+  sendAutoQueue();
+}
+
+// Signing that fills a whole request is cut at its stillest moment in the second half; the rest stays for the next request.
+function stillestCut() {
+  let cut = autoFrames.length, stillest = Infinity;
+  for (let i = Math.floor(autoFrames.length / 2); i + 2 < autoFrames.length; i++) {
+    const level = autoMotion[i - 2] + autoMotion[i - 1] + autoMotion[i] + autoMotion[i + 1] + autoMotion[i + 2];
+    if (level <= stillest) { stillest = level; cut = i + 1; }
+  }
+  return cut;
+}
+
+// Sends one request at a time, so translations come back in the order they were signed.
+async function sendAutoQueue() {
+  if (autoBusy) return;
+  autoBusy = true;
+  while (autoQueue.length) {
+    const next = autoQueue.shift();
+    const batch = (await Promise.all(next.frames)).filter(Boolean);
+    await sendAutoBatch(batch, next.mode);
+  }
+  autoBusy = false;
+}
+
+// Motion is compared every 100 ms, which is what the 7.5 threshold is tuned for. Frames are grabbed separately at AUTO_FPS.
 setInterval(() => {
-  if (!autoSign || autoBusy || !stream) return;
+  if (!autoSign || !stream) return;
   const v = document.getElementById('cam');
   if (!v || !v.videoWidth || !v.videoHeight) return;
   const now = Date.now();
-  const motion = measureMotion(v);
-  if (motion > 7.5) {
+  lastMotion = measureMotion(v);
+  if (lastMotion > 7.5) {
+    lastMotionAt = now;
     if (!signStartedAt) {
       signStartedAt = now;
       autoFrames = [];
+      autoMotion = [];
+      grabAutoFrame(v);
       document.getElementById('status').textContent = 'Detecting signing (' + mode.toUpperCase() + ')…';
     }
-    lastMotionAt = now;
-    grabAutoFrame(v);
-  } else if (signStartedAt) {
-    grabAutoFrame(v);
-    const idleMs = now - lastMotionAt;
-    const durMs = now - signStartedAt;
-    if ((idleMs >= 900 && autoFrames.length >= 8) || durMs >= 4200) {
-      const batch = autoFrames.slice();
-      autoFrames = [];
-      signStartedAt = 0;
-      sendAutoBatch(batch);
-    } else if (idleMs >= 1500) {
-      autoFrames = [];
-      signStartedAt = 0;
-    }
+  } else if (signStartedAt && now - lastMotionAt >= 900) {
+    signStartedAt = 0;
+    queueAutoFrames(autoFrames.length);
   }
 }, 100);
 
-async function sendAutoBatch(batch) {
+setInterval(() => {
+  if (!signStartedAt || !stream) return;
+  const v = document.getElementById('cam');
+  if (!v || !v.videoWidth || !v.videoHeight) return;
+  grabAutoFrame(v);
+  if (autoFrames.length >= AUTO_MAX_FRAMES) queueAutoFrames(stillestCut());
+}, 1000 / AUTO_FPS);
+
+async function sendAutoBatch(batch, batchMode) {
   if (batch.length < 6) return;
-  autoBusy = true;
   document.getElementById('status').textContent = 'Translating…';
   try {
     const fd = new FormData();
     batch.forEach((b, i) => fd.append('frames', b, `f${i}.jpg`));
-    fd.append('checkpoint', mode);
+    fd.append('checkpoint', batchMode);
     const r = await fetch('/api/translate_frames', { method: 'POST', body: fd });
     const j = await r.json();
     if (!r.ok) throw new Error(j.error || 'Server error');
@@ -318,8 +351,6 @@ async function sendAutoBatch(batch) {
   } catch (e) {
     document.getElementById('status').textContent = 'Error';
     document.getElementById('result').textContent = e.message;
-  } finally {
-    autoBusy = false;
   }
 }
 
