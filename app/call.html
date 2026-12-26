@@ -128,7 +128,9 @@ async function init() {
 
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   ws = new WebSocket(`${proto}//${location.host}/ws/call/${encodeURIComponent(room)}`);
-  ws.onopen = () => { document.getElementById('status').textContent = 'Waiting for other person…'; };
+  ws.onopen = () => { document.getElementById('status').textContent = 'Ready — waiting for other person…'; };
+  ws.onerror = () => { document.getElementById('status').textContent = 'Connection error — tap refresh'; };
+  ws.onclose = () => { document.getElementById('status').textContent = 'Disconnected — tap refresh'; };
   ws.onmessage = async (ev) => {
     const msg = JSON.parse(ev.data);
     if (msg.type === 'peer_joined') {
