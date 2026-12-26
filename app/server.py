@@ -3,7 +3,7 @@
 Usage:
   ./app/run_app.sh [--checkpoint nzsl] [--port 8765]
 """
-import argparse, json, os, sys, tempfile, threading, time, uuid
+import argparse, os, sys, tempfile, threading
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -11,6 +11,7 @@ sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "shubert-demo"), str(ROOT / "ven
 
 from fastapi import FastAPI, File, Form, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse, Response
+import json, time, uuid
 import uvicorn
 
 from sign2speech import Translator, DEV

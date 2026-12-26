@@ -241,64 +241,61 @@ function connectWS() {
     clearTimeout(wsRetryTimer);
     wsRetryTimer = setTimeout(connectWS, Math.min(8000, 500 * 2 ** wsRetries++));
   };
-  next.onmessage = (ev) => {
+  next.onmessage = async (ev) => {
     wsLastHeard = Date.now();
-    onSignal(JSON.parse(ev.data)).catch(e => console.error('Call signal failed', e));
-  };
-}
-
-async function onSignal(msg) {
-  if (ended) return;
-  if (msg.type === 'peer_count') {
-    peerCount = msg.count;
-    if (peerCount >= 2) {
-      setStatus(`Connected (${peerCount} in room)`);
-    } else if (webrtcLive) {
-      setStatus('Connected — other person is reconnecting…');
-    } else {
+    const msg = JSON.parse(ev.data);
+    if (ended) return;
+    if (msg.type === 'peer_count') {
+      peerCount = msg.count;
+      if (peerCount >= 2) {
+        setStatus(`Connected (${peerCount} in room)`);
+      } else if (webrtcLive) {
+        setStatus('Connected — other person is reconnecting…');
+      } else {
+        clearRemote();
+        setStatus(peerHungUp ? 'The other person hung up' : 'Waiting — tap Invite to send link to other person');
+      }
+    } else if (msg.type === 'hangup') {
+      if (peerId && msg.id !== peerId) return;
+      peerHungUp = true;
+      peerId = null;
+      closePC();
       clearRemote();
-      setStatus(peerHungUp ? 'The other person hung up' : 'Waiting — tap Invite to send link to other person');
+      setStatus('The other person hung up');
+    } else if (msg.type === 'frame') {
+      if (!webrtcLive && !peerHungUp) {
+        const img = document.getElementById('remote-img');
+        img.src = msg.data;
+        img.style.display = 'block';
+      }
+    } else if (msg.type === 'peer_joined') {
+      peerHungUp = false;
+      // Same page back after a dropped server connection: the video never stopped, so leave it alone.
+      if (msg.id === peerId && webrtcLive) return;
+      peerId = msg.id;
+      await startOffer();
+    } else if (msg.type === 'offer') {
+      peerHungUp = false;
+      await acceptOffer(msg);
+    } else if (msg.type === 'answer') {
+      if (!pc || msg.sid !== callSid || pc.signalingState !== 'have-local-offer') return;
+      const me = pc;
+      peerId = msg.id;
+      await me.setRemoteDescription(msg.sdp);
+      await flushIce(me);
+    } else if (msg.type === 'ice') {
+      if (!pc || msg.sid !== callSid || !msg.candidate) return;
+      if (!pc.remoteDescription) { pendingIce.push(msg.candidate); return; }
+      try { await pc.addIceCandidate(msg.candidate); } catch (_) {}
+    } else if (msg.type === 'caption') {
+      document.getElementById('feed-who').textContent = 'Other person speaking (Live Captions)';
+      document.getElementById('feed-text').textContent = msg.text;
+    } else if (msg.type === 'sign_translation') {
+      document.getElementById('feed-who').textContent = `Signed (${(msg.mode || 'nzsl').toUpperCase()})`;
+      document.getElementById('feed-text').textContent = msg.text;
+      speakText(msg.text);
     }
-  } else if (msg.type === 'hangup') {
-    if (peerId && msg.id !== peerId) return;
-    peerHungUp = true;
-    peerId = null;
-    closePC();
-    clearRemote();
-    setStatus('The other person hung up');
-  } else if (msg.type === 'frame') {
-    if (!webrtcLive && !peerHungUp) {
-      const img = document.getElementById('remote-img');
-      img.src = msg.data;
-      img.style.display = 'block';
-    }
-  } else if (msg.type === 'peer_joined') {
-    peerHungUp = false;
-    // Same page back after a dropped server connection: the video never stopped, so leave it alone.
-    if (msg.id === peerId && webrtcLive) return;
-    peerId = msg.id;
-    await startOffer();
-  } else if (msg.type === 'offer') {
-    peerHungUp = false;
-    await acceptOffer(msg);
-  } else if (msg.type === 'answer') {
-    if (!pc || msg.sid !== callSid || pc.signalingState !== 'have-local-offer') return;
-    const me = pc;
-    peerId = msg.id;
-    await me.setRemoteDescription(msg.sdp);
-    await flushIce(me);
-  } else if (msg.type === 'ice') {
-    if (!pc || msg.sid !== callSid || !msg.candidate) return;
-    if (!pc.remoteDescription) { pendingIce.push(msg.candidate); return; }
-    try { await pc.addIceCandidate(msg.candidate); } catch (_) {}
-  } else if (msg.type === 'caption') {
-    document.getElementById('feed-who').textContent = 'Other person speaking (Live Captions)';
-    document.getElementById('feed-text').textContent = msg.text;
-  } else if (msg.type === 'sign_translation') {
-    document.getElementById('feed-who').textContent = `Signed (${(msg.mode || 'nzsl').toUpperCase()})`;
-    document.getElementById('feed-text').textContent = msg.text;
-    speakText(msg.text);
-  }
+  };
 }
 
 // A phone that changes network or wakes up can hold a dead connection without being told.
