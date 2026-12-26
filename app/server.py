@@ -19,6 +19,7 @@ app = FastAPI(title="NZSL / ASL Sign-to-Speech")
 _lock = threading.Lock()
 _translators = {}
 _rooms: dict[str, set[WebSocket]] = {}
+_lobby: dict[str, WebSocket] = {}
 _default_ckpt = os.environ.get("SIGN_CHECKPOINT", "nzsl")
 
 
@@ -65,6 +66,37 @@ def install_page():
 @app.get("/call/{room}", response_class=HTMLResponse)
 def call_page(room: str):
     return (Path(__file__).parent / "call.html").read_text(encoding="utf-8")
+
+
+@app.websocket("/ws/lobby/{username}")
+async def lobby_ws(ws: WebSocket, username: str):
+    key = username.strip().lower()
+    await ws.accept()
+    _lobby[key] = ws
+
+    async def broadcast_online():
+        users = sorted(_lobby.keys())
+        for u, sock in list(_lobby.items()):
+            try:
+                await sock.send_json({"type": "online", "users": users})
+            except Exception:
+                _lobby.pop(u, None)
+
+    await broadcast_online()
+    try:
+        while True:
+            msg = await ws.receive_json()
+            t = msg.get("type")
+            target = (msg.get("to") or "").strip().lower()
+            if t in ("ring", "accept", "decline") and target in _lobby:
+                try:
+                    await _lobby[target].send_json({**msg, "from": key})
+                except Exception:
+                    _lobby.pop(target, None)
+    except WebSocketDisconnect:
+        if _lobby.get(key) is ws:
+            _lobby.pop(key, None)
+        await broadcast_online()
 
 
 @app.websocket("/ws/call/{room}")

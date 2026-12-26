@@ -54,6 +54,11 @@
     .m-btn.ghost { background:#232938; color:var(--ink); }
     .recents { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:12px; }
     .chip { background:#232938; color:#fff; border:0; border-radius:999px; padding:6px 12px; font-size:13px; font-weight:600; }
+    .chip.online { background:#065f46; border:1px solid #10b981; }
+    .ring-banner { position:fixed; top:calc(env(safe-area-inset-top) + 12px); left:16px; right:16px; max-width:440px; margin:0 auto;
+                   background:#0f1d33; border:2px solid #2dd4bf; border-radius:18px; padding:16px; z-index:90; display:none;
+                   box-shadow:0 12px 32px rgba(0,0,0,.7); }
+    .ring-banner.open { display:block; }
   </style>
 </head>
 <body>
@@ -93,17 +98,25 @@
   </div>
 </div>
 
+<div class="ring-banner" id="ring-banner">
+  <div style="font-size:13px;color:#2dd4bf;font-weight:700;text-transform:uppercase;margin-bottom:4px;">Incoming SmartASL Call</div>
+  <div id="ring-from" style="font-size:20px;font-weight:700;margin-bottom:12px;">Someone is calling…</div>
+  <div class="modal-row">
+    <button class="m-btn accent" onclick="acceptIncoming()">Accept</button>
+    <button class="m-btn ghost" style="background:#dc2626;color:#fff;" onclick="declineIncoming()">Decline</button>
+  </div>
+</div>
+
 <div class="modal-bg" id="call-modal" onclick="if(event.target===this)closeCallModal()">
   <div class="modal">
     <h2>Call someone</h2>
-    <p>Enter their name (or pick from Contacts). We'll open Messages with the link so your phone fills in their number automatically.</p>
+    <p>Tap an online user to ring them directly (no text link needed), or enter a name.</p>
+    <input id="my-name" type="text" placeholder="Your name (e.g. Jo)" onchange="setMyName(this.value)">
     <div class="recents" id="recent-chips"></div>
-    <input id="callee-name" type="text" placeholder="Name (e.g. Conrad, Sarah)" autocomplete="off">
-    <input id="callee-phone" type="tel" placeholder="Phone number (optional)" autocomplete="tel">
+    <input id="callee-name" type="text" placeholder="Who to call (e.g. Conrad)" autocomplete="off">
     <div class="modal-row">
-      <button class="m-btn ghost" id="pick-contact-btn" onclick="pickContact()" style="display:none;">Contacts</button>
-      <button class="m-btn primary" onclick="textAndCall()">Text Invite</button>
-      <button class="m-btn accent" onclick="joinRoomOnly()">Open Room</button>
+      <button class="m-btn accent" onclick="ringUser()">Ring Now</button>
+      <button class="m-btn primary" onclick="textAndCall()">Text Link</button>
     </div>
   </div>
 </div>
@@ -206,31 +219,83 @@ async function startCam() {
   }
 }
 
-function flipCam() { facing = facing === 'user' ? 'environment' : 'user'; function openCallModal() {
-  const recents = JSON.parse(localStorage.getItem('smartasl_recents') || '["Conrad"]');
+function flipCam() { facing = facing === 'user' ? 'environment' : 'user'; let lobbyWS = null, onlineUsers = [], incomingCall = null;
+function getMyName() {
+  let n = localStorage.getItem('smartasl_myname');
+  if (!n) { n = 'user-' + Math.floor(100 + Math.random() * 900); localStorage.setItem('smartasl_myname', n); }
+  return n;
+}
+function setMyName(v) {
+  const clean = (v || '').trim();
+  if (!clean) return;
+  localStorage.setItem('smartasl_myname', clean);
+  connectLobby();
+}
+function connectLobby() {
+  if (lobbyWS) { try { lobbyWS.close(); } catch (_) {} }
+  const me = getMyName();
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  lobbyWS = new WebSocket(`${proto}//${location.host}/ws/lobby/${encodeURIComponent(me)}`);
+  lobbyWS.onmessage = (ev) => {
+    const m = JSON.parse(ev.data);
+    if (m.type === 'online') {
+      onlineUsers = (m.users || []).filter(u => u !== me.toLowerCase());
+      renderChips();
+    } else if (m.type === 'ring') {
+      incomingCall = m;
+      document.getElementById('ring-from').textContent = `${m.from} is calling you…`;
+      document.getElementById('ring-banner').classList.add('open');
+      if (navigator.vibrate) navigator.vibrate([300, 150, 300]);
+    } else if (m.type === 'accept' && m.room) {
+      window.location.href = `/call/${encodeURIComponent(m.room)}`;
+    } else if (m.type === 'decline') {
+      document.getElementById('status').textContent = `${m.from} declined the call`;
+    }
+  };
+}
+function acceptIncoming() {
+  if (!incomingCall) return;
+  const { from, room } = incomingCall;
+  document.getElementById('ring-banner').classList.remove('open');
+  if (lobbyWS && lobbyWS.readyState === WebSocket.OPEN) {
+    lobbyWS.send(JSON.stringify({ type: 'accept', to: from, room }));
+  }
+  window.location.href = `/call/${encodeURIComponent(room)}`;
+}
+function declineIncoming() {
+  if (incomingCall && lobbyWS && lobbyWS.readyState === WebSocket.OPEN) {
+    lobbyWS.send(JSON.stringify({ type: 'decline', to: incomingCall.from }));
+  }
+  incomingCall = null;
+  document.getElementById('ring-banner').classList.remove('open');
+}
+function renderChips() {
   const box = document.getElementById('recent-chips');
+  if (!box) return;
   box.innerHTML = '';
-  recents.slice(0, 6).forEach(name => {
+  onlineUsers.forEach(u => {
+    const b = document.createElement('button');
+    b.className = 'chip online';
+    b.textContent = '● ' + u;
+    b.onclick = () => { document.getElementById('callee-name').value = u; ringUser(); };
+    box.appendChild(b);
+  });
+  const recents = JSON.parse(localStorage.getItem('smartasl_recents') || '["Conrad"]');
+  recents.filter(x => !onlineUsers.includes(x.toLowerCase())).slice(0, 5).forEach(name => {
     const b = document.createElement('button');
     b.className = 'chip';
     b.textContent = name;
     b.onclick = () => { document.getElementById('callee-name').value = name; };
     box.appendChild(b);
   });
-  if ('contacts' in navigator && 'ContactsManager' in window) {
-    document.getElementById('pick-contact-btn').style.display = 'block';
-  }
+}
+function openCallModal() {
+  document.getElementById('my-name').value = getMyName();
+  renderChips();
   document.getElementById('call-modal').classList.add('open');
   document.getElementById('callee-name').focus();
 }
 function closeCallModal() { document.getElementById('call-modal').classList.remove('open'); }
-async function pickContact() {
-  try {
-    const [c] = await navigator.contacts.select(['name', 'tel'], { multiple: false });
-    if (c?.name?.[0]) document.getElementById('callee-name').value = c.name[0];
-    if (c?.tel?.[0]) document.getElementById('callee-phone').value = c.tel[0];
-  } catch (_) {}
-}
 function saveRecent(name) {
   const list = JSON.parse(localStorage.getItem('smartasl_recents') || '["Conrad"]').filter(x => x.toLowerCase() !== name.toLowerCase());
   list.unshift(name);
@@ -239,52 +304,110 @@ function saveRecent(name) {
 function roomSlug(name) {
   return (name || 'conrad').trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'conrad';
 }
+function ringUser() {
+  const target = document.getElementById('callee-name').value.trim();
+  if (!target) return;
+  saveRecent(target);
+  const room = [roomSlug(getMyName()), roomSlug(target)].sort().join('-');
+  if (lobbyWS && lobbyWS.readyState === WebSocket.OPEN) {
+    lobbyWS.send(JSON.stringify({ type: 'ring', to: target.toLowerCase(), room }));
+  }
+  closeCallModal();
+  document.getElementById('status').textContent = `Ringing ${target}…`;
+  setTimeout(() => { window.location.href = `/call/${encodeURIComponent(room)}`; }, 1200);
+}
 function textAndCall() {
   const name = document.getElementById('callee-name').value.trim() || 'Conrad';
-  const phone = document.getElementById('callee-phone').value.trim().replace(/[^0-9+]/g, '');
   saveRecent(name);
   const slug = roomSlug(name);
   const url = `${location.origin}/call/${encodeURIComponent(slug)}`;
   const body = encodeURIComponent(`Join my SmartASL call: ${url}`);
   const sep = /iPhone|iPad|iPod/i.test(navigator.userAgent) ? '&' : '?';
-  const smsUrl = phone ? `sms:${phone}${sep}body=${body}` : `sms:${sep}body=${body}`;
-  window.location.href = smsUrl;
+  window.location.href = `sms:${sep}body=${body}`;
   setTimeout(() => { window.location.href = `/call/${encodeURIComponent(slug)}`; }, 800);
 }
-function joinRoomOnly() {
-  const name = document.getElementById('callee-name').value.trim() || 'Conrad';
-  saveRecent(name);
-  window.location.href = `/call/${encodeURIComponent(roomSlug(name))}`;
-}
 
+connectLobby();
 startCam(); }
 
 function toggleRec() {
-  if (!stream) return function openCallModal() {
-  const recents = JSON.parse(localStorage.getItem('smartasl_recents') || '["Conrad"]');
+  if (!stream) return let lobbyWS = null, onlineUsers = [], incomingCall = null;
+function getMyName() {
+  let n = localStorage.getItem('smartasl_myname');
+  if (!n) { n = 'user-' + Math.floor(100 + Math.random() * 900); localStorage.setItem('smartasl_myname', n); }
+  return n;
+}
+function setMyName(v) {
+  const clean = (v || '').trim();
+  if (!clean) return;
+  localStorage.setItem('smartasl_myname', clean);
+  connectLobby();
+}
+function connectLobby() {
+  if (lobbyWS) { try { lobbyWS.close(); } catch (_) {} }
+  const me = getMyName();
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  lobbyWS = new WebSocket(`${proto}//${location.host}/ws/lobby/${encodeURIComponent(me)}`);
+  lobbyWS.onmessage = (ev) => {
+    const m = JSON.parse(ev.data);
+    if (m.type === 'online') {
+      onlineUsers = (m.users || []).filter(u => u !== me.toLowerCase());
+      renderChips();
+    } else if (m.type === 'ring') {
+      incomingCall = m;
+      document.getElementById('ring-from').textContent = `${m.from} is calling you…`;
+      document.getElementById('ring-banner').classList.add('open');
+      if (navigator.vibrate) navigator.vibrate([300, 150, 300]);
+    } else if (m.type === 'accept' && m.room) {
+      window.location.href = `/call/${encodeURIComponent(m.room)}`;
+    } else if (m.type === 'decline') {
+      document.getElementById('status').textContent = `${m.from} declined the call`;
+    }
+  };
+}
+function acceptIncoming() {
+  if (!incomingCall) return;
+  const { from, room } = incomingCall;
+  document.getElementById('ring-banner').classList.remove('open');
+  if (lobbyWS && lobbyWS.readyState === WebSocket.OPEN) {
+    lobbyWS.send(JSON.stringify({ type: 'accept', to: from, room }));
+  }
+  window.location.href = `/call/${encodeURIComponent(room)}`;
+}
+function declineIncoming() {
+  if (incomingCall && lobbyWS && lobbyWS.readyState === WebSocket.OPEN) {
+    lobbyWS.send(JSON.stringify({ type: 'decline', to: incomingCall.from }));
+  }
+  incomingCall = null;
+  document.getElementById('ring-banner').classList.remove('open');
+}
+function renderChips() {
   const box = document.getElementById('recent-chips');
+  if (!box) return;
   box.innerHTML = '';
-  recents.slice(0, 6).forEach(name => {
+  onlineUsers.forEach(u => {
+    const b = document.createElement('button');
+    b.className = 'chip online';
+    b.textContent = '● ' + u;
+    b.onclick = () => { document.getElementById('callee-name').value = u; ringUser(); };
+    box.appendChild(b);
+  });
+  const recents = JSON.parse(localStorage.getItem('smartasl_recents') || '["Conrad"]');
+  recents.filter(x => !onlineUsers.includes(x.toLowerCase())).slice(0, 5).forEach(name => {
     const b = document.createElement('button');
     b.className = 'chip';
     b.textContent = name;
     b.onclick = () => { document.getElementById('callee-name').value = name; };
     box.appendChild(b);
   });
-  if ('contacts' in navigator && 'ContactsManager' in window) {
-    document.getElementById('pick-contact-btn').style.display = 'block';
-  }
+}
+function openCallModal() {
+  document.getElementById('my-name').value = getMyName();
+  renderChips();
   document.getElementById('call-modal').classList.add('open');
   document.getElementById('callee-name').focus();
 }
 function closeCallModal() { document.getElementById('call-modal').classList.remove('open'); }
-async function pickContact() {
-  try {
-    const [c] = await navigator.contacts.select(['name', 'tel'], { multiple: false });
-    if (c?.name?.[0]) document.getElementById('callee-name').value = c.name[0];
-    if (c?.tel?.[0]) document.getElementById('callee-phone').value = c.tel[0];
-  } catch (_) {}
-}
 function saveRecent(name) {
   const list = JSON.parse(localStorage.getItem('smartasl_recents') || '["Conrad"]').filter(x => x.toLowerCase() !== name.toLowerCase());
   list.unshift(name);
@@ -293,24 +416,30 @@ function saveRecent(name) {
 function roomSlug(name) {
   return (name || 'conrad').trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'conrad';
 }
+function ringUser() {
+  const target = document.getElementById('callee-name').value.trim();
+  if (!target) return;
+  saveRecent(target);
+  const room = [roomSlug(getMyName()), roomSlug(target)].sort().join('-');
+  if (lobbyWS && lobbyWS.readyState === WebSocket.OPEN) {
+    lobbyWS.send(JSON.stringify({ type: 'ring', to: target.toLowerCase(), room }));
+  }
+  closeCallModal();
+  document.getElementById('status').textContent = `Ringing ${target}…`;
+  setTimeout(() => { window.location.href = `/call/${encodeURIComponent(room)}`; }, 1200);
+}
 function textAndCall() {
   const name = document.getElementById('callee-name').value.trim() || 'Conrad';
-  const phone = document.getElementById('callee-phone').value.trim().replace(/[^0-9+]/g, '');
   saveRecent(name);
   const slug = roomSlug(name);
   const url = `${location.origin}/call/${encodeURIComponent(slug)}`;
   const body = encodeURIComponent(`Join my SmartASL call: ${url}`);
   const sep = /iPhone|iPad|iPod/i.test(navigator.userAgent) ? '&' : '?';
-  const smsUrl = phone ? `sms:${phone}${sep}body=${body}` : `sms:${sep}body=${body}`;
-  window.location.href = smsUrl;
+  window.location.href = `sms:${sep}body=${body}`;
   setTimeout(() => { window.location.href = `/call/${encodeURIComponent(slug)}`; }, 800);
 }
-function joinRoomOnly() {
-  const name = document.getElementById('callee-name').value.trim() || 'Conrad';
-  saveRecent(name);
-  window.location.href = `/call/${encodeURIComponent(roomSlug(name))}`;
-}
 
+connectLobby();
 startCam();
   const btn = document.getElementById('rec-btn');
   if (!recording) {
@@ -358,31 +487,83 @@ async function sendClip() {
   }
 }
 
-function openCallModal() {
-  const recents = JSON.parse(localStorage.getItem('smartasl_recents') || '["Conrad"]');
+let lobbyWS = null, onlineUsers = [], incomingCall = null;
+function getMyName() {
+  let n = localStorage.getItem('smartasl_myname');
+  if (!n) { n = 'user-' + Math.floor(100 + Math.random() * 900); localStorage.setItem('smartasl_myname', n); }
+  return n;
+}
+function setMyName(v) {
+  const clean = (v || '').trim();
+  if (!clean) return;
+  localStorage.setItem('smartasl_myname', clean);
+  connectLobby();
+}
+function connectLobby() {
+  if (lobbyWS) { try { lobbyWS.close(); } catch (_) {} }
+  const me = getMyName();
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  lobbyWS = new WebSocket(`${proto}//${location.host}/ws/lobby/${encodeURIComponent(me)}`);
+  lobbyWS.onmessage = (ev) => {
+    const m = JSON.parse(ev.data);
+    if (m.type === 'online') {
+      onlineUsers = (m.users || []).filter(u => u !== me.toLowerCase());
+      renderChips();
+    } else if (m.type === 'ring') {
+      incomingCall = m;
+      document.getElementById('ring-from').textContent = `${m.from} is calling you…`;
+      document.getElementById('ring-banner').classList.add('open');
+      if (navigator.vibrate) navigator.vibrate([300, 150, 300]);
+    } else if (m.type === 'accept' && m.room) {
+      window.location.href = `/call/${encodeURIComponent(m.room)}`;
+    } else if (m.type === 'decline') {
+      document.getElementById('status').textContent = `${m.from} declined the call`;
+    }
+  };
+}
+function acceptIncoming() {
+  if (!incomingCall) return;
+  const { from, room } = incomingCall;
+  document.getElementById('ring-banner').classList.remove('open');
+  if (lobbyWS && lobbyWS.readyState === WebSocket.OPEN) {
+    lobbyWS.send(JSON.stringify({ type: 'accept', to: from, room }));
+  }
+  window.location.href = `/call/${encodeURIComponent(room)}`;
+}
+function declineIncoming() {
+  if (incomingCall && lobbyWS && lobbyWS.readyState === WebSocket.OPEN) {
+    lobbyWS.send(JSON.stringify({ type: 'decline', to: incomingCall.from }));
+  }
+  incomingCall = null;
+  document.getElementById('ring-banner').classList.remove('open');
+}
+function renderChips() {
   const box = document.getElementById('recent-chips');
+  if (!box) return;
   box.innerHTML = '';
-  recents.slice(0, 6).forEach(name => {
+  onlineUsers.forEach(u => {
+    const b = document.createElement('button');
+    b.className = 'chip online';
+    b.textContent = '● ' + u;
+    b.onclick = () => { document.getElementById('callee-name').value = u; ringUser(); };
+    box.appendChild(b);
+  });
+  const recents = JSON.parse(localStorage.getItem('smartasl_recents') || '["Conrad"]');
+  recents.filter(x => !onlineUsers.includes(x.toLowerCase())).slice(0, 5).forEach(name => {
     const b = document.createElement('button');
     b.className = 'chip';
     b.textContent = name;
     b.onclick = () => { document.getElementById('callee-name').value = name; };
     box.appendChild(b);
   });
-  if ('contacts' in navigator && 'ContactsManager' in window) {
-    document.getElementById('pick-contact-btn').style.display = 'block';
-  }
+}
+function openCallModal() {
+  document.getElementById('my-name').value = getMyName();
+  renderChips();
   document.getElementById('call-modal').classList.add('open');
   document.getElementById('callee-name').focus();
 }
 function closeCallModal() { document.getElementById('call-modal').classList.remove('open'); }
-async function pickContact() {
-  try {
-    const [c] = await navigator.contacts.select(['name', 'tel'], { multiple: false });
-    if (c?.name?.[0]) document.getElementById('callee-name').value = c.name[0];
-    if (c?.tel?.[0]) document.getElementById('callee-phone').value = c.tel[0];
-  } catch (_) {}
-}
 function saveRecent(name) {
   const list = JSON.parse(localStorage.getItem('smartasl_recents') || '["Conrad"]').filter(x => x.toLowerCase() !== name.toLowerCase());
   list.unshift(name);
@@ -391,24 +572,30 @@ function saveRecent(name) {
 function roomSlug(name) {
   return (name || 'conrad').trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'conrad';
 }
+function ringUser() {
+  const target = document.getElementById('callee-name').value.trim();
+  if (!target) return;
+  saveRecent(target);
+  const room = [roomSlug(getMyName()), roomSlug(target)].sort().join('-');
+  if (lobbyWS && lobbyWS.readyState === WebSocket.OPEN) {
+    lobbyWS.send(JSON.stringify({ type: 'ring', to: target.toLowerCase(), room }));
+  }
+  closeCallModal();
+  document.getElementById('status').textContent = `Ringing ${target}…`;
+  setTimeout(() => { window.location.href = `/call/${encodeURIComponent(room)}`; }, 1200);
+}
 function textAndCall() {
   const name = document.getElementById('callee-name').value.trim() || 'Conrad';
-  const phone = document.getElementById('callee-phone').value.trim().replace(/[^0-9+]/g, '');
   saveRecent(name);
   const slug = roomSlug(name);
   const url = `${location.origin}/call/${encodeURIComponent(slug)}`;
   const body = encodeURIComponent(`Join my SmartASL call: ${url}`);
   const sep = /iPhone|iPad|iPod/i.test(navigator.userAgent) ? '&' : '?';
-  const smsUrl = phone ? `sms:${phone}${sep}body=${body}` : `sms:${sep}body=${body}`;
-  window.location.href = smsUrl;
+  window.location.href = `sms:${sep}body=${body}`;
   setTimeout(() => { window.location.href = `/call/${encodeURIComponent(slug)}`; }, 800);
 }
-function joinRoomOnly() {
-  const name = document.getElementById('callee-name').value.trim() || 'Conrad';
-  saveRecent(name);
-  window.location.href = `/call/${encodeURIComponent(roomSlug(name))}`;
-}
 
+connectLobby();
 startCam();
 </script>
 </body>
