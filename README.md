@@ -46,7 +46,7 @@ Open **`http://127.0.0.1:8765`** in Chrome, Safari, or Edge:
 1. Allow camera access when prompted.
 2. Pick **NZSL** or **ASL** at the top right.
 3. Click **REC**, sign a sentence, then click **STOP**.
-4. SmartASL translates the clip to English text and reads it aloud automatically (`Replay` / `Mute` buttons at the bottom).
+4. SmartASL translates the clip to English text. Check it, tap the words to fix them if needed, then tap **Speak** to read it aloud or **Discard** to drop it (`Replay` / `Mute` buttons at the bottom).
 
 > **Using fine-tuned NZSL / ASL checkpoints:** Place your fine-tuned `checkpoint-nzsl/` and `checkpoint-asl/` folders inside `finetuned/`, then start with `--checkpoint nzsl` or `--checkpoint asl`.
 
@@ -76,7 +76,7 @@ It prints a public HTTPS URL like `https://something-random.trycloudflare.com`.
 1. Tap **Allow** when iOS asks for Camera permission.
 2. Choose **NZSL** or **ASL** in the top-right toggle (use **Flip** to switch between front and rear cameras).
 3. Tap **REC**, sign your sentence, then tap **STOP**.
-4. Wait a few seconds for translation — the English text appears and your iPhone speaks it aloud in `en-NZ` (NZSL) or `en-US` (ASL).
+4. Wait a few seconds for translation — the English text appears for you to check. Tap **Speak** and your iPhone speaks it aloud in `en-NZ` (NZSL) or `en-US` (ASL).
 
 ---
 
