@@ -133,7 +133,11 @@ async function init() {
   ws.onclose = () => { document.getElementById('status').textContent = 'Disconnected — tap refresh'; };
   ws.onmessage = async (ev) => {
     const msg = JSON.parse(ev.data);
-    if (msg.type === 'peer_joined') {
+    if (msg.type === 'peer_count') {
+      document.getElementById('status').textContent = msg.count >= 2
+        ? `Connected (${msg.count} in room)`
+        : 'Waiting — tap Invite to send link to other person';
+    } else if (msg.type === 'peer_joined') {
       createPC();
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);

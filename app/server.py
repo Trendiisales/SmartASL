@@ -77,6 +77,11 @@ async def call_ws(ws: WebSocket, room: str):
         except Exception:
             peers.discard(p)
     peers.add(ws)
+    for p in list(peers):
+        try:
+            await p.send_json({"type": "peer_count", "count": len(peers)})
+        except Exception:
+            peers.discard(p)
     try:
         while True:
             data = await ws.receive_text()
@@ -88,6 +93,11 @@ async def call_ws(ws: WebSocket, room: str):
                         peers.discard(p)
     except WebSocketDisconnect:
         peers.discard(ws)
+        for p in list(peers):
+            try:
+                await p.send_json({"type": "peer_count", "count": len(peers)})
+            except Exception:
+                peers.discard(p)
         if not peers:
             _rooms.pop(room, None)
 
