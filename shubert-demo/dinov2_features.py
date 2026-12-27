@@ -18,6 +18,21 @@ import time
 from typing import List, Union, Optional, Tuple
 
 
+DINOV2_HUB_NAME = "facebookresearch_dinov2_main"
+
+
+def dinov2_hub_args():
+    """Where torch.hub loads DINOv2 code from.
+
+    The Docker image bakes a pinned copy into TORCH_HOME/hub; loading it with source='local' avoids
+    the GitHub API call torch.hub makes for remote repos, which failed cold starts with 403 rate limit.
+    """
+    local = Path(torch.hub.get_dir()) / DINOV2_HUB_NAME
+    if (local / "hubconf.py").exists():
+        return str(local), "local"
+    return "facebookresearch/dinov2:main", "github"
+
+
 class DINOEmbedder:
     """
     A class for extracting DINOv2 embeddings from video frames or images.
@@ -52,7 +67,8 @@ class DINOEmbedder:
     def _load_dino_model(self) -> nn.Module:
         """Load the fine-tuned DINOv2 model."""
         # Load the original DINOv2 model with the correct architecture
-        model = torch.hub.load('facebookresearch/dinov2', 'dinov2_vits14_reg', pretrained=False)
+        repo, source = dinov2_hub_args()
+        model = torch.hub.load(repo, 'dinov2_vits14_reg', source=source, pretrained=False)
         
         # Load fine-tuned weights
         pretrained = torch.load(self.dino_model_path, map_location=self.device)

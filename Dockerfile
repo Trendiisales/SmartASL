@@ -28,6 +28,14 @@ RUN python3 /app/tools/download_weights.py
 # 2b. Web Push dependency (for lock-screen incoming call vibration/alerts)
 RUN pip install --no-cache-dir pywebpush
 
+# 2c. Pinned DINOv2 hub code, loaded with source='local' (see dinov2_hub_args): fetching it from GitHub
+#     at startup hit the API rate limit (403) and failed cold starts.
+ARG DINOV2_SHA=7764ea0f912e53c92e82eb78a2a1631e92725fc8
+RUN mkdir -p /app/.torch/hub && \
+    curl -fsSL https://codeload.github.com/facebookresearch/dinov2/tar.gz/${DINOV2_SHA} | tar xz -C /app/.torch/hub && \
+    mv /app/.torch/hub/dinov2-${DINOV2_SHA} /app/.torch/hub/facebookresearch_dinov2_main && \
+    test -f /app/.torch/hub/facebookresearch_dinov2_main/hubconf.py
+
 # 3. App code layer (fast rebuilds when UI/server changes)
 COPY . /app
 
