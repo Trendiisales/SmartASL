@@ -59,9 +59,11 @@ def _send_web_push(target: str, caller: str, room: str) -> bool:
 
 
 # Confidence bands for the beam score (geometric-mean probability per output byte).
-# Calibrated on the NZSL test set (2026-12-28, n=520): medium = 62% of sentences reach chrF 30;
-# high = 92% reach chrF 30 and 53% reach chrF 50 (the 80%-at-chrF-50 bar is not met at any n>=20).
-CONF_HIGH, CONF_MEDIUM = 0.92, 0.856
+# Calibrated on the NZSL test set (2026-12-28, n=520): medium = 60% of sentences reach chrF 30;
+# high = lowest cut where every sentence reaches chrF 30 (n=27; 67% reach chrF 50).
+# Retuned from 0.92 after an out-of-domain ASL clip gave a wrong sentence at 0.922.
+# The beam score cannot detect out-of-domain input by itself; treat "high" as in-domain only.
+CONF_HIGH, CONF_MEDIUM = 0.93, 0.856
 
 
 def confidence_level(conf):

@@ -82,6 +82,8 @@ def test_confidence_levels(client):
     assert server.confidence_level(server.CONF_HIGH) == "high"
     assert server.confidence_level(server.CONF_MEDIUM) == "medium"
     assert server.confidence_level(server.CONF_MEDIUM - 0.01) == "low"
+    # 2026-12-28: ASL clip (out of domain for the NZSL model) gave a wrong sentence at 0.922.
+    assert server.confidence_level(0.922) == "medium"
 
 
 def test_translate_frames_returns_confidence(client):
