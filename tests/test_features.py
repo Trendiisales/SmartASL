@@ -50,7 +50,7 @@ class StubTranslator:
         self.last_confidence = None
 
     def translate_frames(self, frames, fps=15.0):
-        self.last_confidence = 0.81
+        self.last_confidence = 0.95
         return "hello there", {"total": 0.1}
 
 
@@ -92,7 +92,7 @@ def test_translate_frames_returns_confidence(client):
     r = c.post("/api/translate_frames", files=files, data={"checkpoint": "nzsl"})
     assert r.status_code == 200, r.text
     j = r.json()
-    assert j["text"] == "hello there" and j["confidence"] == 0.81 and j["confidence_level"] == "high"
+    assert j["text"] == "hello there" and j["confidence"] == 0.95 and j["confidence_level"] == "high"
 
 
 def test_call_page_has_safety_notice_and_controls():
