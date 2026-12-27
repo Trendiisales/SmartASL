@@ -318,8 +318,7 @@ function toggleMic() {
       }
       const text = (finalTranscript + interim).trim();
       if (text) {
-        document.getElementById('feed-who').textContent = 'You speaking (sent to other phone)';
-        document.getElementById('feed-text').textContent = text;
+        state.textContent = 'Mic: Sending captions…';
         sendWS({ type: 'caption', text });
       }
     };
