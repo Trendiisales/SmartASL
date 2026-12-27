@@ -37,6 +37,20 @@
     .icon-btn { background:var(--card); color:var(--ink); border:0; border-radius:12px; padding:12px 14px; font-size:13px; font-weight:700; }
     .icon-btn.on { background:var(--blue); color:#fff; }
     .icon-btn.end { background:#dc2626; color:#fff; }
+    .notice { background:#3b1d0b; border:1px solid #f59e0b; color:#fde68a; border-radius:12px; padding:8px 12px; font-size:12px; line-height:1.4; margin-bottom:8px; }
+    .notice a { color:#fde68a; }
+    .conf { font-size:11px; font-weight:700; padding:2px 8px; border-radius:999px; margin-left:6px; }
+    .conf.high { background:#065f46; color:#a7f3d0; } .conf.medium { background:#78350f; color:#fde68a; } .conf.low { background:#7f1d1d; color:#fecaca; }
+    .confirm { margin-top:10px; background:var(--card); border:1px solid var(--accent); border-radius:16px; padding:10px 12px; }
+    .confirm textarea { width:100%; min-height:64px; background:#0b0d12; color:#fff; border:1px solid #334155; border-radius:10px; padding:8px; font:600 18px/1.35 -apple-system,sans-serif; }
+    .confirm .row { display:flex; gap:8px; margin-top:8px; align-items:center; }
+    .signs { margin-top:10px; background:var(--card); border-radius:16px; padding:10px 12px; }
+    .signs-head { font-size:11px; color:var(--muted); margin-bottom:6px; }
+    #sign-vid { width:100%; max-height:30dvh; background:#000; border-radius:12px; }
+    .chips { display:flex; flex-wrap:wrap; gap:6px; margin-top:6px; }
+    .chip { background:#0b0d12; color:var(--muted); border-radius:999px; padding:3px 9px; font-size:12px; font-weight:600; }
+    .chip.now { background:var(--accent); color:#042f2e; }
+    [hidden] { display:none !important; }
   </style>
 </head>
 <body>
@@ -52,6 +66,12 @@
     </div>
   </header>
 
+  <div class="notice" id="safety" role="note">
+    <strong>Not for emergencies.</strong> Translations can be wrong. In an emergency: text 111
+    (register first at <a href="https://www.police.govt.nz/111-txt" target="_blank" rel="noopener">police.govt.nz/111-txt</a>),
+    Deaf Emergency TTY 0800 16 16 16, or <a href="https://nzrelay.co.nz" target="_blank" rel="noopener">NZ Relay</a>.
+  </div>
+
   <div class="stage">
     <video id="remote-vid" autoplay playsinline></video>
     <img id="remote-img" alt="Remote video">
@@ -62,13 +82,30 @@
 
   <div class="feed">
     <div class="feed-head"><span id="feed-who">Live Conversation</span><span id="mic-state">Mic: Off</span></div>
-    <div class="feed-text" id="feed-text">Share the Invite link so both people join this room.</div>
+    <div class="feed-text"><span id="feed-text">Share the Invite link so both people join this room.</span><span id="conf" class="conf" hidden></span></div>
+  </div>
+
+  <div class="confirm" id="confirm" hidden>
+    <div class="feed-head"><span>Check before sending</span><span id="confirm-conf" class="conf" hidden></span></div>
+    <textarea id="confirm-text" aria-label="Translation to send"></textarea>
+    <div class="row">
+      <button class="icon-btn on" id="send-btn" onclick="sendConfirmed()">Send &amp; speak</button>
+      <button class="icon-btn" id="discard-btn" onclick="discardPending()">Discard</button>
+    </div>
+  </div>
+
+  <div class="signs" id="signs" hidden>
+    <div class="signs-head">Their words as NZSL dictionary signs (word by word, not full NZSL grammar)</div>
+    <video id="sign-vid" playsinline muted autoplay></video>
+    <div class="chips" id="sign-words"></div>
   </div>
 
   <div class="controls">
     <button class="icon-btn" id="mic-btn" onclick="toggleMic()">Talk</button>
     <button class="rec-btn recording" id="rec-btn" onclick="toggleAutoSign()">AUTO</button>
     <button class="icon-btn" onclick="speakLast()">Replay</button>
+    <button class="icon-btn on" id="check-btn" onclick="toggleCheckFirst()">Check: On</button>
+    <button class="icon-btn" id="transcript-btn" onclick="downloadTranscript()">Transcript</button>
     <button class="icon-btn end" onclick="endCall()">End</button>
   </div>
 </div>
@@ -96,6 +133,91 @@ setInterval(() => {
   snapCtx.drawImage(v, 0, 0, w, h);
   sendWS({ type: 'frame', data: snapCanvas.toDataURL('image/jpeg', 0.55) });
 }, 220);
+
+let checkFirst = true, pending = null;
+const transcript = [];
+function logLine(who, text) {
+  if (text) transcript.push({ t: new Date(), who, text });
+}
+function transcriptText() {
+  const pad = n => String(n).padStart(2, '0');
+  return transcript.map(l => `[${pad(l.t.getHours())}:${pad(l.t.getMinutes())}:${pad(l.t.getSeconds())}] ${l.who}: ${l.text}`).join('\n');
+}
+function downloadTranscript() {
+  const body = `SmartASL call transcript, room ${room}, ${new Date().toLocaleString()}\n` +
+    'Machine translation: may contain errors.\n\n' + (transcriptText() || '(nothing said yet)') + '\n';
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([body], { type: 'text/plain' }));
+  a.download = `smartasl-transcript-${new Date().toISOString().slice(0, 10)}.txt`;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+function showConf(el, level) {
+  el.hidden = !level;
+  if (!level) return;
+  el.className = 'conf ' + level;
+  el.textContent = level === 'high' ? 'Likely right' : level === 'medium' ? 'Check this' : 'Unsure';
+  el.title = 'How sure the translator is (' + level + ')';
+}
+function toggleCheckFirst() {
+  checkFirst = !checkFirst;
+  const b = document.getElementById('check-btn');
+  b.classList.toggle('on', checkFirst);
+  b.textContent = checkFirst ? 'Check: On' : 'Check: Off';
+}
+function publishSigned(text, level, edited) {
+  document.getElementById('feed-who').textContent = 'You signed';
+  document.getElementById('feed-text').textContent = text;
+  showConf(document.getElementById('conf'), edited ? null : level);
+  sendWS({ type: 'sign_translation', text, mode, confidence_level: edited ? null : level, edited: !!edited });
+  logLine('You (signed)', text);
+  document.getElementById('status').textContent = 'Sent to other phone';
+}
+function sendConfirmed() {
+  if (!pending) return;
+  const text = document.getElementById('confirm-text').value.trim();
+  const edited = text !== pending.text;
+  const level = pending.level;
+  pending = null;
+  document.getElementById('confirm').hidden = true;
+  if (text) publishSigned(text, level, edited);
+}
+function discardPending() {
+  pending = null;
+  document.getElementById('confirm').hidden = true;
+  document.getElementById('status').textContent = 'Discarded';
+}
+
+let signQueue = [], signIdx = 0, lastSignText = '';
+async function showSignsFor(text) {
+  if (!text || text === lastSignText) return;
+  lastSignText = text;
+  try {
+    const r = await fetch('/api/signs?text=' + encodeURIComponent(text));
+    const j = await r.json();
+    signQueue = j.signs || [];
+  } catch (_) { signQueue = []; }
+  const box = document.getElementById('signs');
+  box.hidden = signQueue.length === 0;
+  const chips = document.getElementById('sign-words');
+  chips.innerHTML = '';
+  signQueue.forEach((s, i) => {
+    const c = document.createElement('span');
+    c.className = 'chip'; c.textContent = s.word; c.dataset.i = i;
+    c.onclick = () => playSign(i);
+    chips.appendChild(c);
+  });
+  if (signQueue.length) playSign(0);
+}
+function playSign(i) {
+  if (i >= signQueue.length) return;
+  signIdx = i;
+  document.querySelectorAll('#sign-words .chip').forEach(c => c.classList.toggle('now', +c.dataset.i === i));
+  const v = document.getElementById('sign-vid');
+  v.src = signQueue[i].video;
+  v.play().catch(() => {});
+}
+document.getElementById('sign-vid').addEventListener('ended', () => playSign(signIdx + 1));
 
 function setMode(m) {
   mode = m;
@@ -192,9 +314,15 @@ function connectWS() {
     } else if (msg.type === 'caption') {
       document.getElementById('feed-who').textContent = 'Other person speaking (Live Captions)';
       document.getElementById('feed-text').textContent = msg.text;
+      showConf(document.getElementById('conf'), null);
+    } else if (msg.type === 'caption_final') {
+      logLine('Other person (spoke)', msg.text);
+      showSignsFor(msg.text);
     } else if (msg.type === 'sign_translation') {
-      document.getElementById('feed-who').textContent = `Signed (${(msg.mode || 'nzsl').toUpperCase()})`;
+      document.getElementById('feed-who').textContent = `Signed (${(msg.mode || 'nzsl').toUpperCase()})` + (msg.edited ? ' · checked by signer' : '');
       document.getElementById('feed-text').textContent = msg.text;
+      showConf(document.getElementById('conf'), msg.confidence_level || null);
+      logLine('Other person (signed)', msg.text);
       speakText(msg.text);
     }
   };
@@ -245,7 +373,7 @@ function grabAutoFrame(videoEl) {
 }
 
 setInterval(() => {
-  if (!autoSign || autoBusy || !localStream || listening) return;
+  if (!autoSign || autoBusy || pending || !localStream || listening) return;
   const lv = document.getElementById('local-vid');
   if (!lv || !lv.videoWidth || !lv.videoHeight) return;
   const now = Date.now();
@@ -274,6 +402,15 @@ setInterval(() => {
   }
 }, 67);
 
+function handleTranslation(text, level) {
+  if (!checkFirst) return publishSigned(text, level, false);
+  pending = { text, level };
+  document.getElementById('confirm-text').value = text;
+  showConf(document.getElementById('confirm-conf'), level);
+  document.getElementById('confirm').hidden = false;
+  document.getElementById('status').textContent = 'Check the words, then Send';
+}
+
 async function sendAutoBatch(batch) {
   if (batch.length < 6) return;
   autoBusy = true;
@@ -290,10 +427,7 @@ async function sendAutoBatch(batch) {
       document.getElementById('status').textContent = peerCount >= 2 ? `Connected (${peerCount} in room) · Auto-sign ON` : 'Auto-sign ON — just sign';
       return;
     }
-    document.getElementById('feed-who').textContent = 'You signed';
-    document.getElementById('feed-text').textContent = text;
-    document.getElementById('status').textContent = 'Sent to other phone';
-    sendWS({ type: 'sign_translation', text, mode });
+    handleTranslation(text, j.confidence_level || null);
   } catch (e) {
     document.getElementById('status').textContent = 'Error: ' + e.message;
   } finally {
@@ -320,7 +454,10 @@ function toggleMic() {
       let interim = '';
       for (let i = e.resultIndex; i < e.results.length; i++) {
         const t = e.results[i][0].transcript;
-        if (e.results[i].isFinal) finalTranscript += t + ' ';
+        if (e.results[i].isFinal) {
+          finalTranscript += t + ' ';
+          if (t.trim()) { sendWS({ type: 'caption_final', text: t.trim() }); logLine('You (spoke)', t.trim()); }
+        }
         else interim += t;
       }
       const text = (finalTranscript + interim).trim();

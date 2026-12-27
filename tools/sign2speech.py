@@ -61,6 +61,7 @@ class Translator:
         lm = self.holistic.process_video(video_input=frames, save_results=False)
         t["landmarks"] = time.time() - t1; t1 = time.time()
         hand_frames = sum(1 for v in lm.values() if isinstance(v, dict) and v.get("hand_landmarks"))
+        self.last_confidence = None
         if hand_frames < 2:
             t["features"] = 0.0
             t["translate"] = 0.0
@@ -76,12 +77,16 @@ class Translator:
         t["features"] = time.time() - t1; t1 = time.time()
         feats = {k: torch.tensor(np.asarray(v), dtype=torch.float32)[None].to(self.dev) for k, v in feats.items()}
         with torch.no_grad():
-            ids = self.model.generate(**feats, max_length=512, num_beams=5, early_stopping=True,
-                                      pad_token_id=self.tok.pad_token_id, eos_token_id=self.tok.eos_token_id)
+            out = self.model.generate(**feats, max_length=512, num_beams=5, early_stopping=True,
+                                      pad_token_id=self.tok.pad_token_id, eos_token_id=self.tok.eos_token_id,
+                                      output_scores=True, return_dict_in_generate=True)
         t["translate"] = time.time() - t1
         t["video_seconds"] = len(frames) / fps
         t["total"] = time.time() - t0
-        return self.tok.decode(ids[0], skip_special_tokens=True), {k: round(v, 1) for k, v in t.items()}
+        # Beam score = length-normalised log-probability of the output; exp() gives the
+        # geometric-mean probability per byte, shown to users as a rough confidence.
+        self.last_confidence = round(float(torch.exp(out.sequences_scores[0]).item()), 3)
+        return self.tok.decode(out.sequences[0], skip_special_tokens=True), {k: round(v, 1) for k, v in t.items()}
 
     def __call__(self, video, start=None, end=None):
         t0 = time.time()

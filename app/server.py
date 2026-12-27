@@ -15,6 +15,7 @@ import uvicorn
 
 from sign2speech import Translator, DEV
 from state import JsonStore, claim_name
+from signs import get_lookup, match_signs
 
 app = FastAPI(title="NZSL / ASL Sign-to-Speech")
 _lock = threading.Lock()
@@ -55,6 +56,29 @@ def _send_web_push(target: str, caller: str, room: str) -> bool:
 
     threading.Thread(target=_run, daemon=True).start()
     return True
+
+
+# Confidence bands for the beam score (geometric-mean probability per output byte).
+# Calibrated on the NZSL test set: see CONFIDENCE_NOTE in the release report.
+CONF_HIGH, CONF_MEDIUM = 0.75, 0.55
+
+
+def confidence_level(conf):
+    if conf is None:
+        return None
+    return "high" if conf >= CONF_HIGH else "medium" if conf >= CONF_MEDIUM else "low"
+
+
+def _result(text, timings, checkpoint, tr):
+    conf = getattr(tr, "last_confidence", None)
+    return {"text": text, "timings": timings, "checkpoint": checkpoint,
+            "confidence": conf, "confidence_level": confidence_level(conf)}
+
+
+@app.get("/api/signs")
+def signs_for_text(text: str = ""):
+    """Dictionary sign videos for the words in text (speaker captions -> signer's screen)."""
+    return {"signs": match_signs(text[:500], get_lookup())}
 
 
 def get_translator(ckpt: str) -> Translator:
@@ -335,7 +359,7 @@ async def translate(
         with _lock:
             tr = get_translator(checkpoint)
             text, timings = tr(tmp_path)
-        return {"text": text, "timings": timings, "checkpoint": checkpoint}
+        return _result(text, timings, checkpoint, tr)
     except Exception as e:
         return JSONResponse({"error": str(e)}, status_code=500)
     finally:
@@ -376,7 +400,7 @@ async def translate_frames(
         with _lock:
             tr = get_translator(checkpoint)
             text, timings = tr.translate_frames(stack, fps=15.0)
-        return {"text": text, "timings": timings, "checkpoint": checkpoint}
+        return _result(text, timings, checkpoint, tr)
     except Exception as e:
         return JSONResponse({"error": str(e)}, status_code=500)
 
