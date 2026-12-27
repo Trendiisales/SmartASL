@@ -32,3 +32,6 @@ vendor/
 ._*
 .venv-test/
 app/.state/
+
+# Xcode per-user state
+xcuserdata/

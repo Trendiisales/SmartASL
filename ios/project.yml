@@ -1,0 +1,19 @@
+name: SmartASL
+options:
+  bundleIdPrefix: com.trendiisales
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  SmartASL:
+    type: application
+    platform: iOS
+    sources:
+      - path: SmartASL
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.trendiisales.smartasl.app
+        INFOPLIST_FILE: SmartASL/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_STYLE: Automatic
+        SWIFT_VERSION: "5.0"
