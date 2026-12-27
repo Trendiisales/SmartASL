@@ -27,7 +27,10 @@ gcloud run deploy "$SERVICE" \
   --no-gpu-zonal-redundancy \
   --min-instances 0 \
   --max-instances 1 \
-  --timeout 300
+  --timeout 300 \
+  --add-volume "name=state,type=cloud-storage,bucket=${STATE_BUCKET:-${PROJECT}-smartasl-state}" \
+  --add-volume-mount "volume=state,mount-path=/state" \
+  --update-env-vars STATE_DIR=/state
 
 URL=$(gcloud run services describe "$SERVICE" --project "$PROJECT" --region "$REGION" --format='value(status.url)')
 echo ""

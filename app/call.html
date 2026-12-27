@@ -126,9 +126,12 @@ function sendWS(obj) {
   if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj));
 }
 
+let iceServers = [{ urls: 'stun:stun.l.google.com:19302' }];
+fetch('/api/ice').then(r => r.json()).then(j => { if (j.iceServers && j.iceServers.length) iceServers = j.iceServers; }).catch(() => {});
+
 function createPC() {
   if (pc) { try { pc.close(); } catch (_) {} }
-  pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
+  pc = new RTCPeerConnection({ iceServers });
   if (localStream) localStream.getTracks().forEach(t => pc.addTrack(t, localStream));
   pc.ontrack = (e) => {
     const rv = document.getElementById('remote-vid');
@@ -155,7 +158,11 @@ function connectWS() {
   };
   ws.onmessage = async (ev) => {
     const msg = JSON.parse(ev.data);
-    if (msg.type === 'peer_count') {
+    if (msg.type === 'room_full') {
+      ws.onclose = null;
+      document.getElementById('status').textContent = 'This call is full — ask for a new call link.';
+      return;
+    } else if (msg.type === 'peer_count') {
       peerCount = msg.count;
       document.getElementById('status').textContent = msg.count >= 2
         ? `Connected (${msg.count} in room)`

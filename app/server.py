@@ -14,13 +14,15 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 import uvicorn
 
 from sign2speech import Translator, DEV
+from state import JsonStore, claim_name
 
 app = FastAPI(title="NZSL / ASL Sign-to-Speech")
 _lock = threading.Lock()
 _translators = {}
 _rooms: dict[str, set[WebSocket]] = {}
 _lobby: dict[str, WebSocket] = {}
-_push_subs: dict[str, dict] = {}
+_push_subs = JsonStore("push")
+MAX_ROOM_PEERS = 3  # 2 callers + 1 slot so a reconnect is not refused while a stale socket lingers
 _default_ckpt = os.environ.get("SIGN_CHECKPOINT", "nzsl")
 _vapid_public = os.environ.get("VAPID_PUBLIC_KEY", "").strip()
 _vapid_private = os.environ.get("VAPID_PRIVATE_KEY", "").strip()
@@ -104,7 +106,18 @@ def call_page(room: str):
 async def lobby_ws(ws: WebSocket, username: str):
     key = username.strip().lower()
     await ws.accept()
+    if not claim_name(key, ws.query_params.get("token", "")):
+        await ws.send_json({"type": "error", "code": "name_taken",
+                            "message": f"The name '{username}' is already used on another device. Pick another name."})
+        await ws.close(code=4003)
+        return
+    old = _lobby.get(key)
     _lobby[key] = ws
+    if old is not None and old is not ws:
+        try:
+            await old.close(code=4001)
+        except Exception:
+            pass
 
     async def broadcast_online():
         users = sorted(_lobby.keys())
@@ -123,6 +136,8 @@ async def lobby_ws(ws: WebSocket, username: str):
             if t in ("ring", "accept", "decline"):
                 if t == "ring" and target:
                     _send_web_push(target, key, msg.get("room") or key)
+                    if target not in _lobby:
+                        await ws.send_json({"type": "offline", "to": target})
                 if target in _lobby:
                     try:
                         await _lobby[target].send_json({**msg, "from": key})
@@ -138,6 +153,10 @@ async def lobby_ws(ws: WebSocket, username: str):
 async def call_ws(ws: WebSocket, room: str):
     await ws.accept()
     peers = _rooms.setdefault(room, set())
+    if len(peers) >= MAX_ROOM_PEERS:
+        await ws.send_json({"type": "room_full"})
+        await ws.close(code=4009)
+        return
     for p in list(peers):
         try:
             await p.send_json({"type": "peer_joined"})
@@ -248,7 +267,9 @@ async def push_subscribe(request: Request):
     sub = body.get("subscription")
     if not user or not isinstance(sub, dict):
         return JSONResponse({"error": "missing username or subscription"}, status_code=400)
-    _push_subs[user] = sub
+    if not claim_name(user, body.get("token") or ""):
+        return JSONResponse({"error": "name used on another device"}, status_code=403)
+    _push_subs.set(user, sub)
     return {"ok": True, "username": user}
 
 
@@ -256,10 +277,39 @@ async def push_subscribe(request: Request):
 async def push_ring(request: Request):
     body = await request.json()
     target = (body.get("to") or "").strip().lower()
-    caller = (body.get("from") or "Someone").strip()
+    caller = (body.get("from") or "").strip()
+    if not caller or not claim_name(caller.lower(), body.get("token") or ""):
+        return JSONResponse({"error": "caller not verified"}, status_code=403)
     room = (body.get("room") or target or "call").strip()
     sent = _send_web_push(target, caller, room) if target else False
     return {"ok": True, "push_sent": sent}
+
+
+@app.get("/api/ice")
+def ice_servers():
+    """STUN always; TURN relay when TURN_URLS/TURN_USERNAME/TURN_CREDENTIAL are set,
+    or short-lived Cloudflare TURN credentials when CF_TURN_KEY_ID/CF_TURN_API_TOKEN are set."""
+    servers = [{"urls": ["stun:stun.l.google.com:19302", "stun:stun.cloudflare.com:3478"]}]
+    key_id = os.environ.get("CF_TURN_KEY_ID", "").strip()
+    api_token = os.environ.get("CF_TURN_API_TOKEN", "").strip()
+    if key_id and api_token:
+        try:
+            import json, urllib.request
+            req = urllib.request.Request(
+                f"https://rtc.live.cloudflare.com/v1/turn/keys/{key_id}/credentials/generate-ice-servers",
+                data=json.dumps({"ttl": 86400}).encode(),
+                headers={"Authorization": f"Bearer {api_token}", "Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=5) as r:
+                return {"iceServers": json.loads(r.read())["iceServers"], "turn": True}
+        except Exception as e:
+            print(f"Cloudflare TURN error: {e}", flush=True)
+    urls = [u.strip() for u in os.environ.get("TURN_URLS", "").split(",") if u.strip()]
+    if urls:
+        servers.append({"urls": urls, "username": os.environ.get("TURN_USERNAME", ""),
+                        "credential": os.environ.get("TURN_CREDENTIAL", "")})
+    return {"iceServers": servers, "turn": bool(urls)}
 
 
 @app.get("/api/health")

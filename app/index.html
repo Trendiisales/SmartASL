@@ -377,7 +377,7 @@ async function registerPushSubscription(interactive) {
     await fetch('/api/push/subscribe', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username: getMyName(), subscription: sub.toJSON() }),
+      body: JSON.stringify({ username: getMyName(), token: getMyToken(), subscription: sub.toJSON() }),
     });
     if (btn) btn.textContent = '✓ Call Alerts Enabled';
   } catch (e) {
@@ -385,6 +385,19 @@ async function registerPushSubscription(interactive) {
   }
 }
 function enableCallAlerts() { registerPushSubscription(true); }
+function getMyToken() {
+  let t = localStorage.getItem('smartasl_token');
+  if (!t) {
+    const b = new Uint8Array(24); crypto.getRandomValues(b);
+    t = Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
+    localStorage.setItem('smartasl_token', t);
+  }
+  return t;
+}
+function newRoomId() {
+  const b = new Uint8Array(12); crypto.getRandomValues(b);
+  return Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
+}
 function getMyName() {
   let n = localStorage.getItem('smartasl_myname');
   if (!n) { n = 'user-' + Math.floor(100 + Math.random() * 900); localStorage.setItem('smartasl_myname', n); }
@@ -401,13 +414,20 @@ function connectLobby() {
   if (lobbyWS) { try { lobbyWS.onclose = null; lobbyWS.close(); } catch (_) {} }
   const me = getMyName();
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  lobbyWS = new WebSocket(`${proto}//${location.host}/ws/lobby/${encodeURIComponent(me)}`);
-  lobbyWS.onclose = () => {
+  lobbyWS = new WebSocket(`${proto}//${location.host}/ws/lobby/${encodeURIComponent(me)}?token=${getMyToken()}`);
+  lobbyWS.onclose = (ev) => {
+    if (ev.code === 4003 || ev.code === 4001) return;  // name taken, or this name opened on another tab
     lobbyReconnectTimer = setTimeout(connectLobby, 2500);
   };
   lobbyWS.onmessage = (ev) => {
     const m = JSON.parse(ev.data);
-    if (m.type === 'online') {
+    if (m.type === 'error' && m.code === 'name_taken') {
+      document.getElementById('status').textContent = m.message;
+      openCallModal();
+      return;
+    } else if (m.type === 'offline') {
+      document.getElementById('status').textContent = `${m.to} is not online — they get a call alert if they turned alerts on.`;
+    } else if (m.type === 'online') {
       onlineUsers = (m.users || []).filter(u => u !== me.toLowerCase());
       renderChips();
     } else if (m.type === 'ring') {
@@ -472,22 +492,14 @@ function saveRecent(name) {
   list.unshift(name);
   localStorage.setItem('smartasl_recents', JSON.stringify(list.slice(0, 6)));
 }
-function roomSlug(name) {
-  return (name || 'conrad').trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'conrad';
-}
 function ringUser() {
   const target = document.getElementById('callee-name').value.trim();
   if (!target) return;
   saveRecent(target);
-  const room = [roomSlug(getMyName()), roomSlug(target)].sort().join('-');
+  const room = newRoomId();
   if (lobbyWS && lobbyWS.readyState === WebSocket.OPEN) {
     lobbyWS.send(JSON.stringify({ type: 'ring', to: target.toLowerCase(), room }));
   }
-  fetch('/api/push/ring', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ to: target.toLowerCase(), from: getMyName(), room }),
-  }).catch(() => {});
   closeCallModal();
   document.getElementById('status').textContent = `Ringing ${target}…`;
   setTimeout(() => { window.location.href = `/call/${encodeURIComponent(room)}`; }, 1200);
@@ -495,7 +507,7 @@ function ringUser() {
 function textAndCall() {
   const name = document.getElementById('callee-name').value.trim() || 'Conrad';
   saveRecent(name);
-  const slug = roomSlug(name);
+  const slug = newRoomId();
   const url = `${location.origin}/call/${encodeURIComponent(slug)}`;
   const body = encodeURIComponent(`Join my SmartASL call: ${url}`);
   const sep = /iPhone|iPad|iPod/i.test(navigator.userAgent) ? '&' : '?';
