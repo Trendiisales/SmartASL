@@ -26,7 +26,7 @@ FILES = [
 ]
 
 FAIRSEQ_URL = "https://files.pythonhosted.org/packages/source/f/fairseq/fairseq-0.12.2.tar.gz"
-RELEASE_BASE = "https://github.com/Trendiisales/SmartASL/releases/download/v1.0-checkpoints"  # ASL BLEU 12.56 + NZSL chrF 33.64 (2026-12-28; rollback asset checkpoint-nzsl-chrf2879.tar)
+RELEASE_BASE = "https://github.com/Trendiisales/SmartASL/releases/download/v1.0-checkpoints"  # ASL OpenASL BLEU 22.54 / chrF 48.65 (out4 midpoint, 2026-12-30) + NZSL chrF 33.64 (2026-12-28)
 FINETUNED = ROOT / "finetuned"
 
 

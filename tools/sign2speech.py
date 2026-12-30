@@ -34,6 +34,7 @@ DEV = "cuda" if torch.cuda.is_available() else ("mps" if torch.backends.mps.is_a
 class Translator:
     def __init__(self, dev=DEV, checkpoint=None):
         self.dev = dev
+        self.length_penalty = 1.1 if checkpoint == "asl" else 1.0
         self.hand = DINOEmbedder(str(W / "dinov2hand.pth"), 32, dev)
         self.face = DINOEmbedder(str(W / "dinov2face.pth"), 32, dev)
         ckpt_map = {
@@ -77,7 +78,7 @@ class Translator:
         t["features"] = time.time() - t1; t1 = time.time()
         feats = {k: torch.tensor(np.asarray(v), dtype=torch.float32)[None].to(self.dev) for k, v in feats.items()}
         with torch.no_grad():
-            out = self.model.generate(**feats, max_length=512, num_beams=5, early_stopping=True,
+            out = self.model.generate(**feats, max_length=512, num_beams=5, length_penalty=self.length_penalty, early_stopping=True,
                                       pad_token_id=self.tok.pad_token_id, eos_token_id=self.tok.eos_token_id,
                                       output_scores=True, return_dict_in_generate=True)
         t["translate"] = time.time() - t1
