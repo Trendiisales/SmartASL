@@ -1,0 +1,13 @@
+.git
+.gitignore
+.venv
+.venv-test
+.pytest_cache
+.spannercg
+shubert-weights
+vendor
+finetuned/checkpoint-*
+ios
+tests
+__pycache__
+*.pyc

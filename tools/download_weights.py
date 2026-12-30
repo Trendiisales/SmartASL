@@ -3,7 +3,7 @@
 Usage:
   python tools/download_weights.py
 """
-import tarfile, urllib.request
+import tarfile, time, urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -36,7 +36,17 @@ def download(url: str, dest: Path):
         print(f"  [skip] {dest.relative_to(ROOT)} (already exists)")
         return
     print(f"  [get]  {dest.relative_to(ROOT)} ...")
-    urllib.request.urlretrieve(url, dest)
+    for attempt in range(1, 5):
+        try:
+            urllib.request.urlretrieve(url, dest)
+            return
+        except Exception as e:
+            dest.unlink(missing_ok=True)
+            if attempt == 4:
+                raise
+            wait = 5 * attempt
+            print(f"  [retry {attempt}/3] {e}; sleeping {wait}s...")
+            time.sleep(wait)
 
 
 def main():
