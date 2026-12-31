@@ -81,7 +81,7 @@
   </div>
 
   <div class="feed">
-    <div class="feed-head"><span id="feed-who">Live Conversation</span><span id="mic-state">Mic: Off</span></div>
+    <div class="feed-head"><span id="feed-who">Live Conversation</span><span style="display:flex;align-items:center;gap:8px;"><select id="asr-lang" aria-label="Speech language" style="background:transparent;color:inherit;border:1px solid rgba(255,255,255,0.2);border-radius:6px;padding:2px 6px;font-size:12px;"><option value="en">EN</option></select><span id="mic-state">Mic: Off</span></span></div>
     <div class="feed-text"><span id="feed-text">Share the Invite link so both people join this room.</span><span id="conf" class="conf" hidden></span></div>
   </div>
 
@@ -454,6 +454,27 @@ async function sendAutoBatch(batch) {
 
 let asrWs = null, asrStream = null, asrCtx = null, asrProc = null, asrSource = null;
 
+function getSelectedAsrLang() {
+  const sel = document.getElementById('asr-lang');
+  return (sel && sel.value) || localStorage.getItem('smartasl_asr_lang') || 'en';
+}
+
+async function initAsrLanguages() {
+  const sel = document.getElementById('asr-lang');
+  if (!sel) return;
+  try {
+    const r = await fetch('/api/asr/status');
+    if (!r.ok) return;
+    const j = await r.json();
+    const langs = Array.isArray(j.languages) && j.languages.length ? j.languages : ['en'];
+    const saved = localStorage.getItem('smartasl_asr_lang');
+    sel.innerHTML = langs.map(l => `<option value="${l}">${l.toUpperCase()}</option>`).join('');
+    sel.value = (saved && langs.includes(saved)) ? saved : (j.lang || langs[0]);
+    sel.onchange = () => { localStorage.setItem('smartasl_asr_lang', sel.value); };
+  } catch (_) {}
+}
+initAsrLanguages();
+
 function downsampleTo16k(input, inRate) {
   if (inRate === 16000) return input;
   const ratio = inRate / 16000;
@@ -479,7 +500,8 @@ function stopTinyASR() {
 
 async function startTinyASR(btn, state) {
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const ws = new WebSocket(`${proto}//${location.host}/ws/asr?lang=en`);
+  const lang = encodeURIComponent(getSelectedAsrLang());
+  const ws = new WebSocket(`${proto}//${location.host}/ws/asr?lang=${lang}`);
   asrWs = ws;
   ws.onmessage = (e) => {
     let msg;

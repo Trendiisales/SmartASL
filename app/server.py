@@ -362,7 +362,14 @@ async def call_ws(ws: WebSocket, room: str):
 def asr_status():
     import asr as _asr
     avail = _asr.is_available()
-    return {"available": avail, "engine": "tinyasr" if avail else None, "lang": "en"}
+    langs = _asr.available_languages() if avail else []
+    default_lang = "en" if "en" in langs else (langs[0] if langs else "en")
+    return {
+        "available": avail,
+        "engine": "tinyasr" if avail else None,
+        "lang": default_lang,
+        "languages": langs,
+    }
 
 
 @app.websocket("/ws/asr")
@@ -375,13 +382,14 @@ async def asr_ws(ws: WebSocket, lang: str = "en"):
         await ws.send_json({"type": "error", "message": "TinyASR unavailable"})
         await ws.close(code=1011)
         return
+    resolved_lang = engine.resolve_lang(lang)
     try:
-        sess = engine.new_session(lang=lang)
+        sess = engine.new_session(lang=resolved_lang)
     except Exception as exc:
         await ws.send_json({"type": "error", "message": str(exc)})
         await ws.close(code=1011)
         return
-    await ws.send_json({"type": "ready", "engine": "tinyasr", "lang": lang})
+    await ws.send_json({"type": "ready", "engine": "tinyasr", "lang": resolved_lang})
     try:
         while True:
             msg = await ws.receive()

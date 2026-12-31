@@ -109,6 +109,10 @@ class TinyASREngine:
         lib.tinyasr_load_file.restype = ctypes.c_void_p
         lib.tinyasr_set_threads.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
         lib.tinyasr_free.argtypes = [ctypes.c_void_p]
+        lib.tinyasr_lang_count.argtypes = [ctypes.c_void_p]
+        lib.tinyasr_lang_count.restype = ctypes.c_uint32
+        lib.tinyasr_lang.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        lib.tinyasr_lang.restype = ctypes.c_char_p
 
         lib.tinyasr_session_new.argtypes = [
             ctypes.c_void_p,
@@ -140,8 +144,33 @@ class TinyASREngine:
         lib.tinyasr_file_next.restype = ctypes.c_char_p
         lib.tinyasr_file_free.argtypes = [ctypes.c_void_p]
 
+    def languages(self) -> list[str]:
+        count = int(self._lib.tinyasr_lang_count(self._models))
+        langs: list[str] = []
+        for i in range(count):
+            raw = self._lib.tinyasr_lang(self._models, i)
+            if raw:
+                langs.append(raw.decode("utf-8"))
+        return langs
+
+    def resolve_lang(self, lang: Optional[str]) -> str:
+        langs = self.languages()
+        if not langs:
+            return (lang or "en").strip() or "en"
+        if lang:
+            want = lang.strip().lower()
+            for code in langs:
+                if code.lower() == want:
+                    return code
+            # Match base language prefix (e.g. "en-NZ" -> "en")
+            base = want.split("-")[0]
+            for code in langs:
+                if code.lower() == base:
+                    return code
+        return "en" if "en" in langs else langs[0]
+
     def new_session(self, lang: str = "en", beam: int = 0, low_cpu: int = 0) -> "TinyASRSession":
-        return TinyASRSession(self, lang=lang, beam=beam, low_cpu=low_cpu)
+        return TinyASRSession(self, lang=self.resolve_lang(lang), beam=beam, low_cpu=low_cpu)
 
     def transcribe_pcm(self, pcm_f32le: bytes, lang: str = "en", beam: int = 0) -> str:
         n = len(pcm_f32le) // 4
@@ -149,7 +178,8 @@ class TinyASREngine:
             return ""
         buf = (ctypes.c_float * n).from_buffer_copy(pcm_f32le[: n * 4])
         err = ctypes.create_string_buffer(512)
-        f = self._lib.tinyasr_file_new(self._models, lang.encode("utf-8"), int(beam), err, len(err))
+        resolved = self.resolve_lang(lang)
+        f = self._lib.tinyasr_file_new(self._models, resolved.encode("utf-8"), int(beam), err, len(err))
         if not f:
             raise RuntimeError(f"tinyasr_file_new failed: {err.value.decode('utf-8', 'replace')}")
         try:
@@ -227,6 +257,11 @@ def is_available() -> bool:
         return False
     lib_path, model_path, vad_path = _resolve_paths()
     return lib_path.is_file() and model_path.is_file() and vad_path.is_file()
+
+
+def available_languages() -> list[str]:
+    engine = get_engine()
+    return engine.languages() if engine is not None else []
 
 
 def get_engine() -> Optional[TinyASREngine]:

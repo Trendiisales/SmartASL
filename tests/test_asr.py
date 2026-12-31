@@ -54,6 +54,33 @@ def test_asr_status_endpoint(client):
     assert body["available"] is True
     assert body["engine"] == "tinyasr"
     assert body["lang"] == "en"
+    assert "en" in body["languages"]
+    assert len(body["languages"]) >= 1
+
+
+def test_asr_language_selection(client):
+    import asr
+
+    engine = asr.get_engine()
+    assert engine is not None
+    langs = engine.languages()
+    assert "en" in langs
+    assert engine.resolve_lang("EN-NZ") == "en"
+    assert engine.resolve_lang("nonexistent-xx") == "en"
+    if "es" in langs:
+        assert engine.resolve_lang("es") == "es"
+        with client.websocket_connect("/ws/asr?lang=es") as ws:
+            ready = ws.receive_json()
+            assert ready["type"] == "ready"
+            assert ready["lang"] == "es"
+            ws.send_json({"type": "finish"})
+            types = []
+            while True:
+                m = ws.receive_json()
+                types.append(m["type"])
+                if m["type"] == "done":
+                    break
+            assert "done" in types
 
 
 def test_tinyasr_batch_and_ws_streaming(client):
