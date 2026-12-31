@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <link rel="manifest" href="/manifest.json">
@@ -178,6 +178,23 @@ function sendConfirmed() {
   const text = document.getElementById('confirm-text').value.trim();
   const edited = text !== pending.text;
   const level = pending.level;
+  const clipId = pending.clipId;
+  const origText = pending.text;
+  if (text) {
+    if (edited && clipId) {
+      fetch('/api/learned/correct', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ clip_id: clipId, label: text, checkpoint: mode }),
+      }).catch(() => {});
+    } else if (!edited && origText) {
+      fetch('/api/memory/feedback', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prediction: origText, helpful: true, checkpoint: mode }),
+      }).catch(() => {});
+    }
+  }
   pending = null;
   document.getElementById('confirm').hidden = true;
   if (text) publishSigned(text, level, edited);
@@ -402,9 +419,9 @@ setInterval(() => {
   }
 }, 67);
 
-function handleTranslation(text, level) {
+function handleTranslation(text, level, clipId) {
   if (!checkFirst) return publishSigned(text, level, false);
-  pending = { text, level };
+  pending = { text, level, clipId: clipId || null };
   document.getElementById('confirm-text').value = text;
   showConf(document.getElementById('confirm-conf'), level);
   document.getElementById('confirm').hidden = false;
@@ -427,7 +444,7 @@ async function sendAutoBatch(batch) {
       document.getElementById('status').textContent = peerCount >= 2 ? `Connected (${peerCount} in room) · Auto-sign ON` : 'Auto-sign ON — just sign';
       return;
     }
-    handleTranslation(text, j.confidence_level || null);
+    handleTranslation(text, j.confidence_level || null, j.clip_id || null);
   } catch (e) {
     document.getElementById('status').textContent = 'Error: ' + e.message;
   } finally {
@@ -435,16 +452,102 @@ async function sendAutoBatch(batch) {
   }
 }
 
-function toggleMic() {
-  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!SR) {
-    document.getElementById('feed-text').textContent = 'Live captions require Safari (iOS 14.5+) or Chrome.';
-    return;
+let asrWs = null, asrStream = null, asrCtx = null, asrProc = null, asrSource = null;
+
+function downsampleTo16k(input, inRate) {
+  if (inRate === 16000) return input;
+  const ratio = inRate / 16000;
+  const outLen = Math.max(1, Math.floor(input.length / ratio));
+  const out = new Float32Array(outLen);
+  for (let i = 0; i < outLen; i++) {
+    out[i] = input[Math.min(input.length - 1, Math.floor(i * ratio))];
   }
+  return out;
+}
+
+function stopTinyASR() {
+  if (asrProc) { try { asrProc.disconnect(); } catch (_) {} asrProc = null; }
+  if (asrSource) { try { asrSource.disconnect(); } catch (_) {} asrSource = null; }
+  if (asrCtx) { try { asrCtx.close(); } catch (_) {} asrCtx = null; }
+  if (asrStream) { try { asrStream.getTracks().forEach(t => t.stop()); } catch (_) {} asrStream = null; }
+  if (asrWs) {
+    try { if (asrWs.readyState === WebSocket.OPEN) asrWs.send(JSON.stringify({ type: 'finish' })); } catch (_) {}
+    try { asrWs.close(); } catch (_) {}
+    asrWs = null;
+  }
+}
+
+async function startTinyASR(btn, state) {
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const ws = new WebSocket(`${proto}//${location.host}/ws/asr?lang=en`);
+  asrWs = ws;
+  ws.onmessage = (e) => {
+    let msg;
+    try { msg = JSON.parse(e.data); } catch (_) { return; }
+    if (msg.type === 'ready') {
+      state.textContent = 'Mic: Live (TinyASR)';
+    } else if (msg.type === 'transcript') {
+      if (msg.commit) {
+        finalTranscript += msg.commit + ' ';
+        sendWS({ type: 'caption_final', text: msg.commit });
+        logLine('You (spoke)', msg.commit);
+      }
+      const text = (finalTranscript + (msg.partial || '')).trim();
+      if (text) {
+        state.textContent = 'Mic: Sending captions…';
+        sendWS({ type: 'caption', text });
+      }
+    }
+  };
+  ws.onclose = () => { if (listening) { listening = false; btn.classList.remove('on'); btn.textContent = 'Talk'; state.textContent = 'Mic: Off'; stopTinyASR(); } };
+
+  asrStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
+  asrCtx = new (window.AudioContext || window.webkitAudioContext)();
+  asrSource = asrCtx.createMediaStreamSource(asrStream);
+  asrProc = asrCtx.createScriptProcessor(4096, 1, 1);
+  asrProc.onaudioprocess = (ev) => {
+    if (!listening || !asrWs || asrWs.readyState !== WebSocket.OPEN) return;
+    const pcm = downsampleTo16k(ev.inputBuffer.getChannelData(0), asrCtx.sampleRate);
+    asrWs.send(pcm.buffer);
+  };
+  asrSource.connect(asrProc);
+  asrProc.connect(asrCtx.destination);
+}
+
+async function toggleMic() {
   const btn = document.getElementById('mic-btn');
   const state = document.getElementById('mic-state');
   if (!listening) {
     finalTranscript = '';
+    let useTinyASR = false;
+    try {
+      const r = await fetch('/api/asr/status');
+      if (r.ok) { const j = await r.json(); useTinyASR = !!j.available; }
+    } catch (_) {}
+
+    if (useTinyASR && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+      listening = true;
+      btn.classList.add('on');
+      btn.textContent = 'Stop Mic';
+      state.textContent = 'Mic: Starting TinyASR…';
+      try {
+        await startTinyASR(btn, state);
+        return;
+      } catch (err) {
+        stopTinyASR();
+        listening = false;
+        btn.classList.remove('on');
+        btn.textContent = 'Talk';
+        state.textContent = 'Mic: Error';
+        return;
+      }
+    }
+
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) {
+      document.getElementById('feed-text').textContent = 'Live captions require TinyASR or Safari/Chrome.';
+      return;
+    }
     recognition = new SR();
     recognition.continuous = true;
     recognition.interimResults = true;
@@ -476,12 +579,14 @@ function toggleMic() {
     btn.classList.remove('on');
     btn.textContent = 'Talk';
     state.textContent = 'Mic: Off';
+    stopTinyASR();
     if (recognition) { try { recognition.stop(); } catch (_) {} }
   }
 }
 
 function endCall() {
   listening = false;
+  stopTinyASR();
   if (recognition) { try { recognition.stop(); } catch (_) {} }
   if (pc) { try { pc.close(); } catch (_) {} }
   if (ws) { try { ws.close(); } catch (_) {} }

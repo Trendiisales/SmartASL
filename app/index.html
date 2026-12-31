@@ -2,132 +2,633 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <link rel="manifest" href="/manifest.json">
   <link rel="apple-touch-icon" href="/icon-180.png">
   <link rel="icon" type="image/png" href="/icon-512.png">
-  <title>SmartASL — NZSL / ASL Sign to Speech</title>
+  <title>SmartASL: NZSL &amp; ASL Sign to Speech</title>
   <style>
-    :root { --bg:#0b0d12; --card:#151923; --ink:#f4f6fb; --muted:#9aa3b2; --accent:#2dd4bf; --rec:#ef4444; }
-    * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
-    body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif; background:var(--bg); color:var(--ink);
-           display:flex; flex-direction:column; min-height:100dvh; padding:env(safe-area-inset-top) 16px env(safe-area-inset-bottom); }
-    .wrap { width:100%; max-width:920px; margin:0 auto; display:flex; flex-direction:column; flex:1; }
-    header { display:flex; align-items:center; justify-content:space-between; padding:12px 0; }
-    h1 { font-size:18px; margin:0; font-weight:600; letter-spacing:-0.01em; }
-    .seg { display:inline-flex; background:var(--card); border-radius:10px; padding:3px; gap:2px; }
-    .seg button { border:0; background:transparent; color:var(--muted); padding:6px 12px; border-radius:8px; font-size:13px; font-weight:600; }
-    .seg button.active { background:var(--accent); color:#042f2e; }
-    .stage { position:relative; width:100%; aspect-ratio:3/4; max-height:54dvh; background:#000; border-radius:18px; overflow:hidden; margin:0 auto; }
-    @media (min-width: 768px) {
-      .stage { aspect-ratio:16/9; max-height:56dvh; width:auto; max-width:100%; }
+    :root {
+      --bg: #0b0d12;
+      --surface: #141923;
+      --surface-2: #1c2333;
+      --border: #283247;
+      --ink: #f4f6fb;
+      --muted: #a8b3c4;
+      --accent: #2dd4bf;
+      --accent-ink: #042f2e;
+      --blue: #2563eb;
+      --rec: #ef4444;
+      --amber: #f59e0b;
     }
-    video { width:100%; height:100%; object-fit:contain; transform:scaleX(-1); background:#000; }
-    video.rear { transform:none; }
-    .badge { position:absolute; top:12px; left:12px; background:rgba(0,0,0,.6); backdrop-filter:blur(8px); padding:6px 10px; border-radius:999px; font-size:12px; font-weight:600; }
-    .flip { position:absolute; top:12px; right:12px; background:rgba(0,0,0,.6); color:#fff; border:0; border-radius:999px; padding:8px 12px; font-size:13px; }
-    .out { margin-top:12px; background:var(--card); border-radius:16px; padding:14px 16px; min-height:76px; display:flex; flex-direction:column; justify-content:space-between; }
-    .out-text { font-size:18px; line-height:1.35; font-weight:500; }
-    .out-meta { font-size:12px; color:var(--muted); margin-top:6px; display:flex; justify-content:space-between; }
-    .heard { margin-top:10px; background:#0f1d33; border:1px solid #1d63ed; border-radius:16px; padding:14px 16px; min-height:72px; }
-    .heard-label { font-size:12px; font-weight:700; color:#60a5fa; text-transform:uppercase; letter-spacing:0.04em; margin-bottom:4px; display:flex; justify-content:space-between; }
-    .heard-text { font-size:20px; line-height:1.35; font-weight:600; color:#fff; }
-    .controls { margin-top:auto; padding:14px 0 10px; display:flex; align-items:center; justify-content:center; gap:12px; }
-    .rec-btn { width:72px; height:72px; border-radius:50%; border:4px solid #fff; background:var(--rec); color:#fff; font-weight:700; font-size:13px;
-               display:flex; align-items:center; justify-content:center; transition:transform .12s; }
-    .rec-btn.recording { transform:scale(0.92); background:#b91c1c; border-color:#fca5a5; }
-    .rec-btn:disabled { opacity:.45; }
-    .icon-btn { background:var(--card); color:var(--ink); border:0; border-radius:12px; padding:12px 14px; font-size:14px; font-weight:600; }
-    .icon-btn.listening { background:#1d63ed; color:#fff; }
-    .modal-bg { position:fixed; inset:0; background:rgba(0,0,0,.72); backdrop-filter:blur(6px); display:none; align-items:center; justify-content:center; padding:20px; z-index:50; }
-    .modal-bg.open { display:flex; }
-    .modal { width:100%; max-width:380px; background:var(--card); border-radius:20px; padding:20px; }
-    .modal h2 { margin:0 0 8px; font-size:19px; }
-    .modal p { margin:0 0 14px; color:var(--muted); font-size:13px; line-height:1.4; }
-    .modal input { width:100%; padding:13px 14px; border-radius:12px; border:1px solid #2b3347; background:#0b0d12; color:#fff; font-size:16px; margin-bottom:10px; }
-    .modal-row { display:flex; gap:8px; margin-top:6px; }
-    .m-btn { flex:1; border:0; border-radius:12px; padding:13px; font-size:14px; font-weight:700; cursor:pointer; }
-    .m-btn.primary { background:#1d63ed; color:#fff; }
-    .m-btn.accent { background:var(--accent); color:#042f2e; }
-    .m-btn.ghost { background:#232938; color:var(--ink); }
-    .recents { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:12px; }
-    .chip { background:#232938; color:#fff; border:0; border-radius:999px; padding:6px 12px; font-size:13px; font-weight:600; }
-    .chip.online { background:#065f46; border:1px solid #10b981; }
-    .ring-banner { position:fixed; inset:0; background:rgba(4,12,24,.94); z-index:95; display:none;
-                   flex-direction:column; align-items:center; justify-content:center; padding:28px; text-align:center;
-                   animation:ringFlash 0.9s infinite alternate; }
-    .ring-banner.open { display:flex; }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    button, a[href], summary, select { cursor: pointer; }
+    button:disabled { cursor: not-allowed; opacity: .5; }
+    button:focus-visible, a:focus-visible, input:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      display: flex;
+      flex-direction: column;
+      min-height: 100dvh;
+      padding: env(safe-area-inset-top) 14px env(safe-area-inset-bottom);
+      overflow-x: hidden;
+    }
+    .wrap {
+      width: 100%;
+      max-width: 920px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      flex: 1;
+      gap: 10px;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 0 4px;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    h1 {
+      font-size: 18px;
+      margin: 0;
+      font-weight: 700;
+      letter-spacing: -0.015em;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .header-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .hdr-btn {
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--ink);
+      padding: 0 12px;
+      min-height: 44px;
+      border-radius: 10px;
+      font-size: 13px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: background .15s, border-color .15s;
+    }
+    .hdr-btn:hover { background: var(--surface-2); border-color: #3a4763; }
+    .hdr-btn.teach { background: #0d3b37; border-color: #14b8a6; color: #ccfbf1; }
+    .hdr-btn.teach:hover { background: #115e59; }
+    .hdr-btn.call { background: var(--blue); border-color: var(--blue); color: #fff; }
+    .hdr-btn.call:hover { background: #1d4ed8; }
+    .count-pill {
+      background: rgba(45, 212, 191, .2);
+      color: #99f6e4;
+      border-radius: 999px;
+      padding: 1px 7px;
+      font-size: 11px;
+      font-weight: 700;
+    }
+    .seg {
+      display: inline-flex;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 3px;
+      gap: 2px;
+    }
+    .seg button {
+      border: 0;
+      background: transparent;
+      color: var(--muted);
+      padding: 0 12px;
+      min-height: 36px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 700;
+    }
+    .seg button.active { background: var(--accent); color: var(--accent-ink); }
+
+    main { display: flex; flex-direction: column; flex: 1; gap: 10px; }
+
+    .stage {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 3/4;
+      max-height: 48dvh;
+      background: #000;
+      border-radius: 16px;
+      overflow: hidden;
+      margin: 0 auto;
+      border: 2px solid var(--border);
+      transition: border-color .2s;
+    }
+    .stage.detecting { border-color: var(--accent); }
+    .stage.translating { border-color: var(--amber); }
+    @media (min-width: 768px) {
+      .stage { aspect-ratio: 16/9; max-height: 50dvh; width: 100%; }
+    }
+    video#cam { width: 100%; height: 100%; object-fit: contain; transform: scaleX(-1); background: #000; display: block; }
+    video#cam.rear { transform: none; }
+
+    /* Subtle hand-framing guide inside the viewfinder */
+    .frame-guide {
+      position: absolute;
+      inset: 14% 12%;
+      pointer-events: none;
+      border-radius: 14px;
+      border: 1.5px dashed rgba(255, 255, 255, .18);
+      transition: border-color .2s, opacity .2s;
+    }
+    .stage.detecting .frame-guide { border-color: rgba(45, 212, 191, .75); }
+    .stage.translating .frame-guide { border-color: rgba(245, 158, 11, .75); }
+
+    .badge {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      background: rgba(11, 13, 18, .78);
+      backdrop-filter: blur(8px);
+      padding: 6px 11px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      max-width: calc(100% - 92px);
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #64748b;
+      flex-shrink: 0;
+    }
+    .stage.detecting .dot { background: var(--accent); animation: pulseDot 1s infinite; }
+    .stage.translating .dot { background: var(--amber); animation: pulseDot .7s infinite; }
+    @keyframes pulseDot { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+
+    .flip {
+      position: absolute;
+      top: 10px;
+      right: 10px;
+      background: rgba(11, 13, 18, .78);
+      color: #fff;
+      border: 1px solid rgba(255, 255, 255, .16);
+      border-radius: 10px;
+      padding: 0 12px;
+      min-height: 44px;
+      font-size: 13px;
+      font-weight: 600;
+    }
+
+    .out {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px 16px;
+      min-height: 88px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .out-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+    .out-text { font-size: 22px; line-height: 1.35; font-weight: 600; color: var(--ink); word-break: break-word; }
+    .out-text.empty { font-size: 16px; font-weight: 500; color: var(--muted); }
+    .pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; flex-shrink: 0; }
+    .conf {
+      font-size: 11px;
+      font-weight: 700;
+      padding: 3px 9px;
+      border-radius: 999px;
+      white-space: nowrap;
+    }
+    .conf.high { background: #065f46; color: #a7f3d0; }
+    .conf.medium { background: #78350f; color: #fde68a; }
+    .conf.low { background: #7f1d1d; color: #fecaca; }
+    .conf.learned { background: #134e4a; color: #99f6e4; border: 1px solid #2dd4bf; }
+
+    .suggestion-bar {
+      display: none;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      background: #0d2b2a;
+      border: 1px solid #14b8a6;
+      border-radius: 10px;
+      padding: 8px 10px;
+      font-size: 13px;
+      color: #ccfbf1;
+    }
+    .suggestion-bar.show { display: flex; }
+    .sug-apply {
+      background: var(--accent);
+      color: var(--accent-ink);
+      border: 0;
+      border-radius: 8px;
+      padding: 6px 10px;
+      min-height: 36px;
+      font-size: 12px;
+      font-weight: 700;
+    }
+
+    .out-meta {
+      font-size: 12px;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .out-actions { display: none; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .out-actions.show { display: inline-flex; }
+    .mini-btn {
+      background: var(--surface-2);
+      color: var(--ink);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0 10px;
+      min-height: 36px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .mini-btn:hover { border-color: #475569; }
+    .mini-btn.accent { color: #99f6e4; border-color: #14b8a6; }
+    .mini-btn.done { background: #065f46; border-color: #10b981; color: #d1fae5; }
+
+    .heard {
+      background: #0f1d33;
+      border: 1px solid #2563eb;
+      border-radius: 14px;
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .heard-label {
+      font-size: 12px;
+      font-weight: 700;
+      color: #93c5fd;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .heard-text { font-size: 19px; line-height: 1.35; font-weight: 600; color: #fff; }
+    .heard-text.empty { font-size: 14px; font-weight: 500; color: #bfdbfe; }
+
+    .signs-strip {
+      margin-top: 4px;
+      padding-top: 8px;
+      border-top: 1px solid rgba(147, 197, 253, .22);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .signs-head {
+      font-size: 11px;
+      color: #bfdbfe;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    #main-sign-vid {
+      width: 100%;
+      max-height: 220px;
+      aspect-ratio: 16/9;
+      background: #000;
+      border-radius: 10px;
+      object-fit: contain;
+    }
+    .sign-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+    .sign-chip {
+      background: #0b0d12;
+      color: var(--muted);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 4px 10px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .sign-chip.now { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+
+    .controls {
+      margin-top: auto;
+      padding: 6px 0 10px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .rec-btn {
+      width: 70px;
+      height: 70px;
+      border-radius: 50%;
+      border: 4px solid #fff;
+      background: var(--rec);
+      color: #fff;
+      font-weight: 700;
+      font-size: 12px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transition: transform .12s;
+    }
+    .rec-btn.recording { transform: scale(0.94); background: #b91c1c; border-color: #fca5a5; }
+    .icon-btn {
+      background: var(--surface);
+      color: var(--ink);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 0 14px;
+      min-height: 44px;
+      font-size: 14px;
+      font-weight: 600;
+    }
+    .icon-btn:hover { background: var(--surface-2); }
+    .icon-btn.listening { background: var(--blue); border-color: var(--blue); color: #fff; }
+
+    .modal-bg {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, .78);
+      backdrop-filter: blur(6px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      z-index: 60;
+    }
+    .modal-bg.open { display: flex; }
+    .modal {
+      width: 100%;
+      max-width: 420px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 20px;
+      max-height: 90dvh;
+      overflow-y: auto;
+    }
+    .modal h2 { margin: 0 0 8px; font-size: 19px; }
+    .modal p { margin: 0 0 12px; color: var(--muted); font-size: 13px; line-height: 1.45; }
+    .modal label { display: block; font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 5px; }
+    .modal input {
+      width: 100%;
+      padding: 12px 14px;
+      min-height: 44px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: #fff;
+      font-size: 16px;
+      margin-bottom: 10px;
+    }
+    .modal-row { display: flex; gap: 8px; margin-top: 6px; }
+    .m-btn {
+      flex: 1;
+      border: 0;
+      border-radius: 10px;
+      padding: 0 12px;
+      min-height: 44px;
+      font-size: 14px;
+      font-weight: 700;
+    }
+    .m-btn.primary { background: var(--blue); color: #fff; }
+    .m-btn.accent { background: var(--accent); color: var(--accent-ink); }
+    .m-btn.ghost { background: var(--surface-2); color: var(--ink); border: 1px solid var(--border); }
+
+    .ml-stats {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 8px 10px;
+      font-size: 12px;
+      color: var(--muted);
+      margin-bottom: 12px;
+      flex-wrap: wrap;
+    }
+    .learned-list { max-height: 180px; overflow-y: auto; margin-top: 12px; display: flex; flex-direction: column; gap: 6px; }
+    .learned-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 6px 10px;
+      font-size: 13px;
+    }
+    .learned-row button {
+      background: transparent;
+      border: 0;
+      color: #fca5a5;
+      font-size: 18px;
+      font-weight: 700;
+      min-width: 36px;
+      min-height: 36px;
+    }
+    .teach-status { font-size: 13px; color: #99f6e4; min-height: 18px; margin-bottom: 8px; }
+
+    .recents { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+    .chip { background: var(--surface-2); color: #fff; border: 1px solid var(--border); border-radius: 999px; padding: 6px 12px; min-height: 36px; font-size: 13px; font-weight: 600; }
+    .chip.online { background: #065f46; border-color: #10b981; }
+
+    .ring-banner {
+      position: fixed;
+      inset: 0;
+      background: rgba(4, 12, 24, .95);
+      z-index: 95;
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 28px;
+      text-align: center;
+      animation: ringFlash 0.9s infinite alternate;
+    }
+    .ring-banner.open { display: flex; }
     @keyframes ringFlash {
-      from { background:rgba(4,12,24,.95); box-shadow:inset 0 0 0 6px #2dd4bf; }
-      to { background:rgba(13,42,58,.96); box-shadow:inset 0 0 0 14px #2dd4bf; }
+      from { background: rgba(4, 12, 24, .95); box-shadow: inset 0 0 0 6px #2dd4bf; }
+      to { background: rgba(13, 42, 58, .96); box-shadow: inset 0 0 0 14px #2dd4bf; }
+    }
+
+    /* High-contrast Flip-to-Show overlay for Deaf/HoH communication across a counter */
+    .big-overlay {
+      position: fixed;
+      inset: 0;
+      background: #020408;
+      z-index: 90;
+      display: none;
+      flex-direction: column;
+      justify-content: space-between;
+      padding: max(24px, env(safe-area-inset-top)) 24px max(24px, env(safe-area-inset-bottom));
+    }
+    .big-overlay.open { display: flex; }
+    .big-text {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      font-size: clamp(32px, 8vw, 64px);
+      font-weight: 700;
+      line-height: 1.2;
+      color: #ffffff;
+      word-break: break-word;
+    }
+    .big-bar { display: flex; gap: 12px; justify-content: center; }
+
+    [hidden] { display: none !important; }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { animation: none !important; transition: none !important; }
     }
   </style>
 </head>
 <body>
 <div class="wrap">
   <header>
-    <h1>Sign → Speech</h1>
-    <div style="display:flex;align-items:center;gap:8px;">
-      <button onclick="openCallModal()" style="background:#1d63ed;color:#fff;border:0;padding:6px 12px;border-radius:10px;font-size:13px;font-weight:700;cursor:pointer;">Call</button>
-      <div class="seg" role="tablist">
-        <button id="m-nzsl" class="active" onclick="setMode('nzsl')">NZSL</button>
-        <button id="m-asl" onclick="setMode('asl')">ASL</button>
+    <h1>Sign to Speech</h1>
+    <div class="header-actions">
+      <button class="hdr-btn teach" type="button" onclick="openTeachModal(false)">
+        Teach <span class="count-pill" id="learned-count">0</span>
+      </button>
+      <button class="hdr-btn call" type="button" onclick="openCallModal()">Call</button>
+      <div class="seg" role="tablist" aria-label="Sign language mode">
+        <button id="m-nzsl" class="active" type="button" role="tab" aria-selected="true" onclick="setMode('nzsl')">NZSL</button>
+        <button id="m-asl" type="button" role="tab" aria-selected="false" onclick="setMode('asl')">ASL</button>
       </div>
     </div>
   </header>
 
-  <div class="stage">
-    <video id="cam" autoplay playsinline muted></video>
-    <div class="badge" id="status">Ready</div>
-    <button class="flip" onclick="flipCam()">Flip</button>
-  </div>
-
-  <div class="out">
-    <div class="out-text" id="result">Auto-sign is ON — just start signing, or tap Listen to see someone talking.</div>
-    <div class="out-meta"><span id="timing">—</span><span id="speak-state">Speech: On</span></div>
-  </div>
-
-  <div class="heard" id="heard-box">
-    <div class="heard-label"><span>Live Captions (Mic)</span><span id="mic-state">Off</span></div>
-    <div class="heard-text" id="heard-text">Tap Listen to detect speech and show it here.</div>
-  </div>
-
-  <div class="controls">
-    <button class="icon-btn" onclick="toggleMic()" id="mic-btn">Listen</button>
-    <button class="rec-btn recording" id="rec-btn" onclick="toggleAutoSign()">AUTO</button>
-    <button class="icon-btn" onclick="toggleSpeak()" id="speak-btn">Mute</button>
-    <button class="icon-btn" onclick="speakLast()">Replay</button>
-  </div>
-</div>
-
-<div class="ring-banner" id="ring-banner">
-  <div style="font-size:13px;color:#2dd4bf;font-weight:700;text-transform:uppercase;margin-bottom:4px;">Incoming SmartASL Call</div>
-  <div id="ring-from" style="font-size:20px;font-weight:700;margin-bottom:12px;">Someone is calling…</div>
-  <div class="modal-row">
-    <button class="m-btn accent" onclick="acceptIncoming()">Accept</button>
-    <button class="m-btn ghost" style="background:#dc2626;color:#fff;" onclick="declineIncoming()">Decline</button>
-  </div>
-</div>
-
-<div class="modal-bg" id="call-modal" onclick="if(event.target===this)closeCallModal()">
-  <div class="modal">
-    <h2>Call someone</h2>
-    <p>Tap an online user to ring them directly (no text link needed), or enter a name.</p>
-    <input id="my-name" type="text" placeholder="Your name (e.g. Jo)" onchange="setMyName(this.value)">
-    <div class="recents" id="recent-chips"></div>
-    <input id="callee-name" type="text" placeholder="Who to call (e.g. Conrad)" autocomplete="off">
-    <div class="modal-row">
-      <button class="m-btn accent" onclick="ringUser()">Ring Now</button>
-      <button class="m-btn primary" onclick="textAndCall()">Text Link</button>
+  <main>
+    <div class="stage" id="stage">
+      <video id="cam" autoplay playsinline muted aria-label="Live signing camera preview"></video>
+      <div class="frame-guide" aria-hidden="true"></div>
+      <div class="badge" id="status-wrap" role="status" aria-live="polite">
+        <span class="dot" aria-hidden="true"></span>
+        <span id="status">Ready</span>
+      </div>
+      <button class="flip" type="button" aria-label="Switch front or rear camera" onclick="flipCam()">Flip</button>
     </div>
-    <button class="m-btn ghost" id="push-btn" style="width:100%;margin-top:8px;" onclick="enableCallAlerts()">Enable Phone Vibration / Call Alerts</button>
+
+    <section class="out" aria-label="Sign translation output">
+      <div class="out-top">
+        <div class="out-text empty" id="result" aria-live="polite">Auto-sign is ON. Keep hands inside the guide and start signing, or tap Listen for speech captions.</div>
+        <div class="pills">
+          <span class="conf learned" id="source-pill" hidden>Learned</span>
+          <span class="conf" id="conf-pill" hidden></span>
+        </div>
+      </div>
+
+      <div class="suggestion-bar" id="suggestion-bar" role="region" aria-label="Memory suggestion">
+        <span id="suggestion-text"></span>
+        <button class="sug-apply" type="button" id="sug-apply-btn" onclick="applyMemorySuggestion()">Use &amp; Learn</button>
+      </div>
+
+      <div class="out-meta">
+        <span id="timing">Waiting for sign</span>
+        <div class="out-actions" id="out-actions">
+          <button class="mini-btn" type="button" id="fb-good-btn" onclick="sendGoodFeedback()">Correct</button>
+          <button class="mini-btn accent" type="button" id="fix-btn" onclick="openTeachModal(true)">Fix / Teach</button>
+          <button class="mini-btn" type="button" onclick="openBigDisplay()">Show Big</button>
+        </div>
+        <span id="speak-state">Speech: On</span>
+      </div>
+    </section>
+
+    <section class="heard" id="heard-box" aria-label="Live microphone captions">
+      <div class="heard-label"><span>Live Captions (Mic)</span><span id="mic-state">Off</span></div>
+      <div class="heard-text empty" id="heard-text" aria-live="polite">Tap Listen to caption someone speaking and play matching NZSL signs.</div>
+      <div class="signs-strip" id="main-signs" hidden>
+        <div class="signs-head">
+          <span>NZSL dictionary signs (word by word)</span>
+          <button class="mini-btn" type="button" style="min-height:28px;padding:0 8px;" onclick="hideMainSigns()">Hide</button>
+        </div>
+        <video id="main-sign-vid" playsinline muted autoplay aria-label="NZSL dictionary sign video"></video>
+        <div class="sign-chips" id="main-sign-words"></div>
+      </div>
+    </section>
+
+    <div class="controls">
+      <button class="icon-btn" type="button" onclick="toggleMic()" id="mic-btn">Listen</button>
+      <button class="rec-btn recording" type="button" id="rec-btn" aria-pressed="true" onclick="toggleAutoSign()">AUTO</button>
+      <button class="icon-btn" type="button" onclick="toggleSpeak()" id="speak-btn">Mute</button>
+      <button class="icon-btn" type="button" onclick="speakLast()">Replay</button>
+    </div>
+  </main>
+</div>
+
+<div class="big-overlay" id="big-overlay" role="dialog" aria-modal="true" aria-label="Large display">
+  <div class="big-text" id="big-text"></div>
+  <div class="big-bar">
+    <button class="m-btn accent" type="button" style="max-width:180px;" onclick="speakLast()">Speak</button>
+    <button class="m-btn ghost" type="button" style="max-width:180px;" onclick="closeBigDisplay()">Close</button>
+  </div>
+</div>
+
+<div class="ring-banner" id="ring-banner" role="alertdialog" aria-modal="true" aria-label="Incoming call">
+  <div style="font-size:13px;color:#2dd4bf;font-weight:700;text-transform:uppercase;margin-bottom:4px;">Incoming SmartASL Call</div>
+  <div id="ring-from" style="font-size:20px;font-weight:700;margin-bottom:12px;">Someone is calling...</div>
+  <div class="modal-row" style="width:100%;max-width:340px;">
+    <button class="m-btn accent" type="button" onclick="acceptIncoming()">Accept</button>
+    <button class="m-btn ghost" type="button" style="background:#dc2626;color:#fff;border-color:#dc2626;" onclick="declineIncoming()">Decline</button>
+  </div>
+</div>
+
+<div class="modal-bg" id="teach-modal" role="dialog" aria-modal="true" aria-labelledby="teach-title" onclick="if(event.target===this)closeTeachModal()">
+  <div class="modal">
+    <h2 id="teach-title">Teach &amp; ML Memory (<span id="teach-mode">NZSL</span>)</h2>
+    <p>Type the English word or phrase, then record 2 to 3 takes. Saved samples update live recognition immediately and feed Cognee memory.</p>
+    <div class="ml-stats" id="ml-stats">
+      <span id="ml-stats-text">Loading ML memory...</span>
+      <button class="mini-btn accent" type="button" id="improve-btn" style="min-height:32px;" onclick="runMemoryImprove()">Sync Memory</button>
+    </div>
+    <label for="teach-label">English word or phrase</label>
+    <input id="teach-label" type="text" placeholder="e.g. Kia ora" autocomplete="off">
+    <div class="teach-status" id="teach-status" role="status" aria-live="polite"></div>
+    <div class="modal-row">
+      <button class="m-btn accent" type="button" id="teach-rec-btn" onclick="recordAndTeach()">Record Sign (2.5s)</button>
+      <button class="m-btn primary" type="button" id="teach-correct-btn" style="display:none;" onclick="saveLastAsCorrection()">Save Last Clip</button>
+    </div>
+    <div class="learned-list" id="learned-list"></div>
+    <button class="m-btn ghost" type="button" style="width:100%;margin-top:10px;" onclick="closeTeachModal()">Close</button>
+  </div>
+</div>
+
+<div class="modal-bg" id="call-modal" role="dialog" aria-modal="true" aria-labelledby="call-title" onclick="if(event.target===this)closeCallModal()">
+  <div class="modal">
+    <h2 id="call-title">Call someone</h2>
+    <p>Tap an online user to ring them directly, or enter a name to text a call link.</p>
+    <label for="my-name">Your name</label>
+    <input id="my-name" type="text" placeholder="e.g. Jo" onchange="setMyName(this.value)">
+    <div class="recents" id="recent-chips"></div>
+    <label for="callee-name">Who to call</label>
+    <input id="callee-name" type="text" placeholder="e.g. Conrad" autocomplete="off">
+    <div class="modal-row">
+      <button class="m-btn accent" type="button" onclick="ringUser()">Ring Now</button>
+      <button class="m-btn primary" type="button" onclick="textAndCall()">Text Link</button>
+    </div>
+    <button class="m-btn ghost" type="button" id="push-btn" style="width:100%;margin-top:8px;" onclick="enableCallAlerts()">Enable Phone Vibration / Call Alerts</button>
   </div>
 </div>
 
 <script>
-let mode = 'nzsl', facing = 'user', stream = null, autoSign = true, autoBusy = false, autoFrames = [], lastMotionAt = 0, signStartedAt = 0, prevTiny = null, autoSpeak = true, lastText = '';
+let mode = 'nzsl', facing = 'user', stream = null, autoSign = true, autoBusy = false;
+let autoFrames = [], lastMotionAt = 0, signStartedAt = 0, prevTiny = null;
+let autoSpeak = true, lastText = '', lastClipId = null, lastSuggestion = null, teachBusy = false;
 const recCanvas = document.createElement('canvas');
 const recCtx = recCanvas.getContext('2d');
 const tinyCanvas = document.createElement('canvas');
@@ -135,53 +636,200 @@ tinyCanvas.width = 48; tinyCanvas.height = 36;
 const tinyCtx = tinyCanvas.getContext('2d', { willReadFrequently: true });
 let recognition = null, listening = false, finalTranscript = '';
 
-function toggleMic() {
-  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!SR) {
-    document.getElementById('heard-text').textContent = 'Live mic captions require Safari (iOS 14.5+) or Chrome.';
-    return;
+function setStageState(state) {
+  const st = document.getElementById('stage');
+  st.classList.toggle('detecting', state === 'detecting');
+  st.classList.toggle('translating', state === 'translating');
+}
+
+function showConfPill(level) {
+  const el = document.getElementById('conf-pill');
+  el.hidden = !level;
+  if (!level) return;
+  el.className = 'conf ' + level;
+  el.textContent = level === 'high' ? 'Likely right' : level === 'medium' ? 'Check this' : 'Unsure';
+}
+
+function hideMainSigns() {
+  document.getElementById('main-signs').hidden = true;
+  const v = document.getElementById('main-sign-vid');
+  v.pause();
+  v.removeAttribute('src');
+}
+
+async function showMainSignsFor(text) {
+  if (!text || !text.trim()) return;
+  try {
+    const r = await fetch('/api/signs?text=' + encodeURIComponent(text));
+    const j = await r.json();
+    const list = j.signs || [];
+    if (!list.length) return;
+    const box = document.getElementById('main-signs');
+    const chips = document.getElementById('main-sign-words');
+    const vid = document.getElementById('main-sign-vid');
+    box.hidden = false;
+    chips.innerHTML = '';
+    const els = list.map((s, idx) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'sign-chip';
+      b.textContent = s.word;
+      b.onclick = () => playAt(idx);
+      chips.appendChild(b);
+      return b;
+    });
+    let cur = 0;
+    function playAt(i) {
+      if (i >= list.length) return;
+      cur = i;
+      els.forEach((el, k) => el.classList.toggle('now', k === i));
+      vid.src = list[i].video;
+      vid.play().catch(() => {});
+    }
+    vid.onended = () => { if (cur + 1 < list.length) playAt(cur + 1); };
+    playAt(0);
+  } catch (_) {}
+}
+
+let asrWs = null, asrStream = null, asrCtx = null, asrProc = null, asrSource = null;
+
+function downsampleTo16k(input, inRate) {
+  if (inRate === 16000) return input;
+  const ratio = inRate / 16000;
+  const outLen = Math.max(1, Math.floor(input.length / ratio));
+  const out = new Float32Array(outLen);
+  for (let i = 0; i < outLen; i++) {
+    out[i] = input[Math.min(input.length - 1, Math.floor(i * ratio))];
   }
+  return out;
+}
+
+function stopTinyASR() {
+  if (asrProc) { try { asrProc.disconnect(); } catch (_) {} asrProc = null; }
+  if (asrSource) { try { asrSource.disconnect(); } catch (_) {} asrSource = null; }
+  if (asrCtx) { try { asrCtx.close(); } catch (_) {} asrCtx = null; }
+  if (asrStream) { try { asrStream.getTracks().forEach(t => t.stop()); } catch (_) {} asrStream = null; }
+  if (asrWs) {
+    try { if (asrWs.readyState === WebSocket.OPEN) asrWs.send(JSON.stringify({ type: 'finish' })); } catch (_) {}
+    try { asrWs.close(); } catch (_) {}
+    asrWs = null;
+  }
+}
+
+async function startTinyASR(btn, state, ht) {
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const ws = new WebSocket(`${proto}//${location.host}/ws/asr?lang=en`);
+  asrWs = ws;
+  let ready = false;
+  ws.onmessage = (e) => {
+    let msg;
+    try { msg = JSON.parse(e.data); } catch (_) { return; }
+    if (msg.type === 'ready') {
+      ready = true;
+      state.textContent = 'Listening (TinyASR)...';
+      ht.classList.remove('empty');
+      ht.textContent = 'Listening for speech...';
+    } else if (msg.type === 'transcript') {
+      if (msg.commit) {
+        finalTranscript += msg.commit + ' ';
+        showMainSignsFor(msg.commit);
+      }
+      const shown = (finalTranscript + (msg.partial || '')).trim();
+      if (shown) { ht.classList.remove('empty'); ht.textContent = shown; }
+    } else if (msg.type === 'error') {
+      state.textContent = 'ASR error: ' + (msg.message || 'unknown');
+    }
+  };
+  ws.onerror = () => { if (!ready) state.textContent = 'ASR connection error'; };
+  ws.onclose = () => { if (listening) { listening = false; btn.classList.remove('listening'); btn.textContent = 'Listen'; state.textContent = 'Off'; stopTinyASR(); } };
+
+  asrStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
+  asrCtx = new (window.AudioContext || window.webkitAudioContext)();
+  asrSource = asrCtx.createMediaStreamSource(asrStream);
+  asrProc = asrCtx.createScriptProcessor(4096, 1, 1);
+  asrProc.onaudioprocess = (ev) => {
+    if (!listening || !asrWs || asrWs.readyState !== WebSocket.OPEN) return;
+    const pcm = downsampleTo16k(ev.inputBuffer.getChannelData(0), asrCtx.sampleRate);
+    asrWs.send(pcm.buffer);
+  };
+  asrSource.connect(asrProc);
+  asrProc.connect(asrCtx.destination);
+}
+
+async function toggleMic() {
   const btn = document.getElementById('mic-btn');
   const state = document.getElementById('mic-state');
+  const ht = document.getElementById('heard-text');
   if (!listening) {
     finalTranscript = '';
+    let useTinyASR = false;
+    try {
+      const r = await fetch('/api/asr/status');
+      if (r.ok) { const j = await r.json(); useTinyASR = !!j.available; }
+    } catch (_) {}
+
+    if (useTinyASR && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+      listening = true;
+      btn.classList.add('listening');
+      btn.textContent = 'Stop Mic';
+      state.textContent = 'Starting TinyASR...';
+      try {
+        await startTinyASR(btn, state, ht);
+        return;
+      } catch (err) {
+        stopTinyASR();
+        listening = false;
+        btn.classList.remove('listening');
+        btn.textContent = 'Listen';
+        state.textContent = 'Mic error: ' + (err.message || err);
+        return;
+      }
+    }
+
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) {
+      ht.classList.remove('empty');
+      ht.textContent = 'Live mic captions require TinyASR or Safari/Chrome.';
+      return;
+    }
     recognition = new SR();
     recognition.continuous = true;
     recognition.interimResults = true;
     recognition.lang = mode === 'nzsl' ? 'en-NZ' : 'en-US';
     recognition.onstart = () => {
-      state.textContent = 'Listening…';
-      document.getElementById('heard-text').textContent = 'Listening for speech…';
+      state.textContent = 'Listening...';
+      ht.classList.remove('empty');
+      ht.textContent = 'Listening for speech...';
     };
     recognition.onresult = (e) => {
       let interim = '';
       for (let i = e.resultIndex; i < e.results.length; i++) {
         const t = e.results[i][0].transcript;
-        if (e.results[i].isFinal) finalTranscript += t + ' ';
-        else interim += t;
+        if (e.results[i].isFinal) {
+          finalTranscript += t + ' ';
+          if (t.trim()) showMainSignsFor(t.trim());
+        } else {
+          interim += t;
+        }
       }
       const shown = (finalTranscript + interim).trim();
-      if (shown) document.getElementById('heard-text').textContent = shown;
+      if (shown) { ht.classList.remove('empty'); ht.textContent = shown; }
     };
-    recognition.onerror = (e) => {
-      state.textContent = 'Mic error: ' + e.error;
-    };
+    recognition.onerror = (e) => { state.textContent = 'Mic error: ' + e.error; };
     recognition.onend = () => {
-      if (listening) {
-        try { recognition.start(); } catch (_) {}
-      } else {
-        state.textContent = 'Off';
-      }
+      if (listening) { try { recognition.start(); } catch (_) {} }
+      else state.textContent = 'Off';
     };
     listening = true;
     btn.classList.add('listening');
-    btn.textContent = 'Listening';
+    btn.textContent = 'Stop Mic';
     recognition.start();
   } else {
     listening = false;
     btn.classList.remove('listening');
     btn.textContent = 'Listen';
     state.textContent = 'Off';
+    stopTinyASR();
     if (recognition) { try { recognition.stop(); } catch (_) {} }
   }
 }
@@ -190,6 +838,9 @@ function setMode(m) {
   mode = m;
   document.getElementById('m-nzsl').classList.toggle('active', m === 'nzsl');
   document.getElementById('m-asl').classList.toggle('active', m === 'asl');
+  document.getElementById('m-nzsl').setAttribute('aria-selected', String(m === 'nzsl'));
+  document.getElementById('m-asl').setAttribute('aria-selected', String(m === 'asl'));
+  refreshHeaderCount();
 }
 
 function toggleSpeak() {
@@ -204,6 +855,15 @@ function speakLast() {
   const u = new SpeechSynthesisUtterance(lastText);
   u.lang = mode === 'nzsl' ? 'en-NZ' : 'en-US';
   window.speechSynthesis.speak(u);
+}
+
+function openBigDisplay() {
+  if (!lastText) return;
+  document.getElementById('big-text').textContent = lastText;
+  document.getElementById('big-overlay').classList.add('open');
+}
+function closeBigDisplay() {
+  document.getElementById('big-overlay').classList.remove('open');
 }
 
 async function startCam() {
@@ -222,10 +882,12 @@ async function startCam() {
       audio: false
     });
     v.srcObject = stream;
-    document.getElementById('status').textContent = 'Camera ready';
+    document.getElementById('status').textContent = 'Camera ready · Auto-sign ON';
   } catch (e) {
     document.getElementById('status').textContent = 'Camera blocked (HTTPS needed on iPhone)';
-    document.getElementById('result').textContent = 'Camera error: ' + e.message;
+    const res = document.getElementById('result');
+    res.classList.remove('empty');
+    res.textContent = 'Camera error: ' + e.message;
   }
 }
 
@@ -239,9 +901,10 @@ function toggleAutoSign() {
   autoSign = !autoSign;
   const btn = document.getElementById('rec-btn');
   btn.classList.toggle('recording', autoSign);
+  btn.setAttribute('aria-pressed', String(autoSign));
   btn.textContent = autoSign ? 'AUTO' : 'PAUSED';
-  if (!autoSign) { autoFrames = []; signStartedAt = 0; }
-  document.getElementById('status').textContent = autoSign ? 'Auto-sign ON — just sign' : 'Auto-sign paused';
+  if (!autoSign) { autoFrames = []; signStartedAt = 0; setStageState('idle'); }
+  document.getElementById('status').textContent = autoSign ? 'Auto-sign ON' : 'Auto-sign paused';
 }
 
 function measureMotion(videoEl) {
@@ -274,7 +937,8 @@ setInterval(() => {
     if (!signStartedAt) {
       signStartedAt = now;
       autoFrames = [];
-      document.getElementById('status').textContent = 'Detecting signing (' + mode.toUpperCase() + ')…';
+      setStageState('detecting');
+      document.getElementById('status').textContent = 'Detecting signing (' + mode.toUpperCase() + ')...';
     }
     lastMotionAt = now;
     grabAutoFrame(v);
@@ -290,6 +954,8 @@ setInterval(() => {
     } else if (idleMs >= 1500) {
       autoFrames = [];
       signStartedAt = 0;
+      setStageState('idle');
+      document.getElementById('status').textContent = 'Auto-sign ON';
     }
   }
 }, 67);
@@ -297,7 +963,8 @@ setInterval(() => {
 async function sendAutoBatch(batch) {
   if (batch.length < 6) return;
   autoBusy = true;
-  document.getElementById('status').textContent = 'Translating…';
+  setStageState('translating');
+  document.getElementById('status').textContent = 'Translating...';
   try {
     const fd = new FormData();
     batch.forEach((b, i) => fd.append('frames', b, `f${i}.jpg`));
@@ -307,19 +974,119 @@ async function sendAutoBatch(batch) {
     if (!r.ok) throw new Error(j.error || 'Server error');
     const txt = (j.text || '').trim();
     if (!txt) {
-      document.getElementById('status').textContent = 'Auto-sign ON — just sign';
+      document.getElementById('status').textContent = 'Auto-sign ON';
       return;
     }
     lastText = txt;
-    document.getElementById('result').textContent = lastText;
+    lastClipId = j.clip_id || null;
+    lastSuggestion = (j.memory_suggestion && j.memory_suggestion.suggested_label) ? j.memory_suggestion.suggested_label : null;
+
+    const resEl = document.getElementById('result');
+    resEl.classList.remove('empty');
+    resEl.textContent = lastText;
+    document.getElementById('source-pill').hidden = j.source !== 'learned';
+    showConfPill(j.confidence_level || null);
     document.getElementById('timing').textContent = `${j.checkpoint.toUpperCase()} · ${j.timings.total}s`;
+    document.getElementById('out-actions').classList.add('show');
+    const fbBtn = document.getElementById('fb-good-btn');
+    fbBtn.classList.remove('done');
+    fbBtn.textContent = 'Correct';
+    fbBtn.disabled = false;
+
+    const sugBar = document.getElementById('suggestion-bar');
+    if (lastSuggestion) {
+      document.getElementById('suggestion-text').textContent = `Memory suggestion: "${lastSuggestion}"`;
+      sugBar.classList.add('show');
+    } else {
+      sugBar.classList.remove('show');
+    }
+
     document.getElementById('status').textContent = 'Done · Auto-sign ON';
     if (autoSpeak) speakLast();
   } catch (e) {
     document.getElementById('status').textContent = 'Error';
-    document.getElementById('result').textContent = e.message;
+    const resEl = document.getElementById('result');
+    resEl.classList.remove('empty');
+    resEl.textContent = e.message;
   } finally {
+    setStageState('idle');
     autoBusy = false;
+  }
+}
+
+async function sendGoodFeedback() {
+  if (!lastText) return;
+  const btn = document.getElementById('fb-good-btn');
+  btn.disabled = true;
+  try {
+    await fetch('/api/memory/feedback', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prediction: lastText, helpful: true, checkpoint: mode }),
+    });
+    btn.classList.add('done');
+    btn.textContent = 'Saved';
+  } catch (_) {
+    btn.disabled = false;
+  }
+}
+
+async function applyMemorySuggestion() {
+  if (!lastSuggestion) return;
+  const chosen = lastSuggestion;
+  lastText = chosen;
+  document.getElementById('result').textContent = chosen;
+  document.getElementById('suggestion-bar').classList.remove('show');
+  if (autoSpeak) speakLast();
+  if (lastClipId) {
+    try {
+      await fetch('/api/learned/correct', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ clip_id: lastClipId, label: chosen, checkpoint: mode }),
+      });
+      refreshHeaderCount();
+    } catch (_) {}
+  }
+}
+
+async function refreshHeaderCount() {
+  try {
+    const r = await fetch(`/api/learned?checkpoint=${encodeURIComponent(mode)}`);
+    const j = await r.json();
+    document.getElementById('learned-count').textContent = String(j.total_signs || 0);
+  } catch (_) {}
+}
+
+async function refreshMLStats() {
+  const el = document.getElementById('ml-stats-text');
+  if (!el) return;
+  try {
+    const r = await fetch(`/api/memory/status?checkpoint=${encodeURIComponent(mode)}`);
+    const j = await r.json();
+    const engine = j.cognee_active ? 'Cognee Graph Active' : 'Local Confusion Memory';
+    el.textContent = `${engine} · ${j.total_events || 0} events · ${j.corrections || 0} corrections`;
+  } catch (_) {
+    el.textContent = 'Memory status unavailable';
+  }
+}
+
+async function runMemoryImprove() {
+  const btn = document.getElementById('improve-btn');
+  const st = document.getElementById('teach-status');
+  btn.disabled = true;
+  st.textContent = 'Running memory improvement cycle...';
+  try {
+    const r = await fetch(`/api/memory/improve?checkpoint=${encodeURIComponent(mode)}`, { method: 'POST' });
+    const j = await r.json();
+    st.textContent = j.cognee_active
+      ? `Cognee synced ${j.ingested || 0} events (improved: ${j.improved ? 'yes' : 'no'}).`
+      : (j.reason || 'Memory synced locally.');
+    refreshMLStats();
+  } catch (e) {
+    st.textContent = 'Error: ' + e.message;
+  } finally {
+    btn.disabled = false;
   }
 }
 
@@ -379,7 +1146,7 @@ async function registerPushSubscription(interactive) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ username: getMyName(), token: getMyToken(), subscription: sub.toJSON() }),
     });
-    if (btn) btn.textContent = '✓ Call Alerts Enabled';
+    if (btn) btn.textContent = 'Call Alerts Enabled';
   } catch (e) {
     if (interactive && btn) btn.textContent = 'Alert setup error: ' + e.message;
   }
@@ -416,7 +1183,7 @@ function connectLobby() {
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   lobbyWS = new WebSocket(`${proto}//${location.host}/ws/lobby/${encodeURIComponent(me)}?token=${getMyToken()}`);
   lobbyWS.onclose = (ev) => {
-    if (ev.code === 4003 || ev.code === 4001) return;  // name taken, or this name opened on another tab
+    if (ev.code === 4003 || ev.code === 4001) return;
     lobbyReconnectTimer = setTimeout(connectLobby, 2500);
   };
   lobbyWS.onmessage = (ev) => {
@@ -426,13 +1193,13 @@ function connectLobby() {
       openCallModal();
       return;
     } else if (m.type === 'offline') {
-      document.getElementById('status').textContent = `${m.to} is not online — they get a call alert if they turned alerts on.`;
+      document.getElementById('status').textContent = `${m.to} is offline (call alert sent if enabled).`;
     } else if (m.type === 'online') {
       onlineUsers = (m.users || []).filter(u => u !== me.toLowerCase());
       renderChips();
     } else if (m.type === 'ring') {
       incomingCall = m;
-      document.getElementById('ring-from').textContent = `${m.from} is calling you…`;
+      document.getElementById('ring-from').textContent = `${m.from} is calling you...`;
       document.getElementById('ring-banner').classList.add('open');
       startRingFeedback();
     } else if (m.type === 'accept' && m.room) {
@@ -466,14 +1233,16 @@ function renderChips() {
   box.innerHTML = '';
   onlineUsers.forEach(u => {
     const b = document.createElement('button');
+    b.type = 'button';
     b.className = 'chip online';
-    b.textContent = '● ' + u;
+    b.textContent = 'Online: ' + u;
     b.onclick = () => { document.getElementById('callee-name').value = u; ringUser(); };
     box.appendChild(b);
   });
   const recents = JSON.parse(localStorage.getItem('smartasl_recents') || '["Conrad"]');
   recents.filter(x => !onlineUsers.includes(x.toLowerCase())).slice(0, 5).forEach(name => {
     const b = document.createElement('button');
+    b.type = 'button';
     b.className = 'chip';
     b.textContent = name;
     b.onclick = () => { document.getElementById('callee-name').value = name; };
@@ -487,6 +1256,129 @@ function openCallModal() {
   document.getElementById('callee-name').focus();
 }
 function closeCallModal() { document.getElementById('call-modal').classList.remove('open'); }
+
+async function refreshLearnedList() {
+  const listEl = document.getElementById('learned-list');
+  if (!listEl) return;
+  try {
+    const r = await fetch(`/api/learned?checkpoint=${encodeURIComponent(mode)}`);
+    const j = await r.json();
+    document.getElementById('learned-count').textContent = String(j.total_signs || 0);
+    if (!j.signs || !j.signs.length) {
+      listEl.innerHTML = '<div style="color:var(--muted);font-size:12px;">No custom signs saved for ' + mode.toUpperCase() + ' yet.</div>';
+      return;
+    }
+    listEl.innerHTML = '';
+    j.signs.forEach(s => {
+      const row = document.createElement('div');
+      row.className = 'learned-row';
+      const span = document.createElement('span');
+      span.textContent = `${s.label} (${s.count}x)`;
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.textContent = '×';
+      del.setAttribute('aria-label', 'Delete learned sign ' + s.label);
+      del.onclick = async () => {
+        await fetch(`/api/learned/label/${encodeURIComponent(s.label)}?checkpoint=${encodeURIComponent(mode)}`, { method: 'DELETE' });
+        refreshLearnedList();
+        refreshMLStats();
+      };
+      row.appendChild(span);
+      row.appendChild(del);
+      listEl.appendChild(row);
+    });
+  } catch (_) {}
+}
+
+function openTeachModal(fromCorrection) {
+  document.getElementById('teach-mode').textContent = mode.toUpperCase();
+  document.getElementById('teach-status').textContent = '';
+  const inp = document.getElementById('teach-label');
+  if (fromCorrection && lastText) inp.value = lastText;
+  const corrBtn = document.getElementById('teach-correct-btn');
+  corrBtn.style.display = (fromCorrection && lastClipId) ? 'block' : 'none';
+  document.getElementById('teach-modal').classList.add('open');
+  refreshLearnedList();
+  refreshMLStats();
+  inp.focus();
+}
+
+function closeTeachModal() {
+  document.getElementById('teach-modal').classList.remove('open');
+}
+
+async function saveLastAsCorrection() {
+  const label = document.getElementById('teach-label').value.trim();
+  const st = document.getElementById('teach-status');
+  if (!label) { st.textContent = 'Enter the correct English phrase first.'; return; }
+  if (!lastClipId) { st.textContent = 'No recent clip. Tap Record Sign instead.'; return; }
+  st.textContent = 'Saving correction...';
+  try {
+    const r = await fetch('/api/learned/correct', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ clip_id: lastClipId, label, checkpoint: mode }),
+    });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || 'Failed to save');
+    st.textContent = `Saved "${j.sample.label}" (${j.sample.label_sample_count} sample${j.sample.label_sample_count === 1 ? '' : 's'}).`;
+    document.getElementById('teach-correct-btn').style.display = 'none';
+    refreshLearnedList();
+    refreshMLStats();
+  } catch (e) {
+    st.textContent = 'Error: ' + e.message;
+  }
+}
+
+async function recordAndTeach() {
+  if (teachBusy) return;
+  const label = document.getElementById('teach-label').value.trim();
+  const st = document.getElementById('teach-status');
+  const btn = document.getElementById('teach-rec-btn');
+  if (!label) { st.textContent = 'Enter the English word or phrase first.'; return; }
+  if (!stream) { await startCam(); if (!stream) return; }
+
+  teachBusy = true;
+  const prevAuto = autoSign;
+  autoSign = false;
+  btn.disabled = true;
+  try {
+    for (const c of ['Get ready: 2', 'Get ready: 1']) {
+      st.textContent = c;
+      await new Promise(r => setTimeout(r, 500));
+    }
+    st.textContent = 'Recording: sign now!';
+    const v = document.getElementById('cam');
+    const captured = [];
+    const w = Math.min(480, v.videoWidth || 480);
+    const h = Math.round(w * ((v.videoHeight || 640) / (v.videoWidth || 480)));
+    recCanvas.width = w; recCanvas.height = h;
+    for (let i = 0; i < 36; i++) {
+      recCtx.drawImage(v, 0, 0, w, h);
+      const blob = await new Promise(res => recCanvas.toBlob(res, 'image/jpeg', 0.78));
+      if (blob) captured.push(blob);
+      await new Promise(r => setTimeout(r, 67));
+    }
+    st.textContent = 'Extracting sign features and saving...';
+    const fd = new FormData();
+    captured.forEach((b, i) => fd.append('frames', b, `t${i}.jpg`));
+    fd.append('label', label);
+    fd.append('checkpoint', mode);
+    const r = await fetch('/api/learned/teach', { method: 'POST', body: fd });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || 'Failed to save sign');
+    st.textContent = `Learned "${j.sample.label}" (${j.sample.label_sample_count} sample${j.sample.label_sample_count === 1 ? '' : 's'}). Record 1 to 2 more for best accuracy.`;
+    refreshLearnedList();
+    refreshMLStats();
+  } catch (e) {
+    st.textContent = 'Error: ' + e.message;
+  } finally {
+    btn.disabled = false;
+    autoSign = prevAuto;
+    teachBusy = false;
+  }
+}
+
 function saveRecent(name) {
   const list = JSON.parse(localStorage.getItem('smartasl_recents') || '["Conrad"]').filter(x => x.toLowerCase() !== name.toLowerCase());
   list.unshift(name);
@@ -501,7 +1393,7 @@ function ringUser() {
     lobbyWS.send(JSON.stringify({ type: 'ring', to: target.toLowerCase(), room }));
   }
   closeCallModal();
-  document.getElementById('status').textContent = `Ringing ${target}…`;
+  document.getElementById('status').textContent = `Ringing ${target}...`;
   setTimeout(() => { window.location.href = `/call/${encodeURIComponent(room)}`; }, 1200);
 }
 function textAndCall() {
@@ -515,8 +1407,17 @@ function textAndCall() {
   setTimeout(() => { window.location.href = `/call/${encodeURIComponent(slug)}`; }, 800);
 }
 
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    closeTeachModal();
+    closeCallModal();
+    closeBigDisplay();
+  }
+});
+
 connectLobby();
 registerPushSubscription(false);
+refreshHeaderCount();
 startCam();
 </script>
 </body>

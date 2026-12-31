@@ -3,8 +3,10 @@
 Usage:
   ./app/run_app.sh [--checkpoint nzsl] [--port 8765]
 """
-import argparse, os, sys, tempfile, threading
+import argparse, asyncio, gc, inspect, os, signal, sys, tempfile, threading, time, uuid
+from collections import OrderedDict
 from pathlib import Path
+from typing import Optional
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "shubert-demo"), str(ROOT / "vendor/fairseq-0.12.2")]
@@ -16,15 +18,24 @@ import uvicorn
 from sign2speech import Translator, DEV
 from state import JsonStore, claim_name
 from signs import get_lookup, match_signs
+from learner import SignLearner
+from cognee_memory import CogneeMemory
 
 app = FastAPI(title="NZSL / ASL Sign-to-Speech")
 _lock = threading.Lock()
 _translators = {}
+_learner = SignLearner()
+_memory = CogneeMemory()
+_recent_clips: "OrderedDict[str, dict]" = OrderedDict()
+MAX_RECENT_CLIPS = 16
 _rooms: dict[str, set[WebSocket]] = {}
 _lobby: dict[str, WebSocket] = {}
 _push_subs = JsonStore("push")
 MAX_ROOM_PEERS = 3  # 2 callers + 1 slot so a reconnect is not refused while a stale socket lingers
 _default_ckpt = os.environ.get("SIGN_CHECKPOINT", "nzsl")
+_last_activity = time.monotonic()
+_idle_unload_seconds = float(os.environ.get("SMARTASL_IDLE_UNLOAD_SECONDS", "600"))
+_idle_exit_seconds = float(os.environ.get("SMARTASL_IDLE_EXIT_SECONDS", "0"))
 _vapid_public = os.environ.get("VAPID_PUBLIC_KEY", "").strip()
 _vapid_private = os.environ.get("VAPID_PRIVATE_KEY", "").strip()
 _vapid_subject = os.environ.get("VAPID_SUBJECT", "mailto:support@trendi.nz")
@@ -72,10 +83,78 @@ def confidence_level(conf):
     return "high" if conf >= CONF_HIGH else "medium" if conf >= CONF_MEDIUM else "low"
 
 
+def _cache_clip(feats, checkpoint: str, text: str) -> Optional[str]:
+    if not feats:
+        return None
+    clip_id = uuid.uuid4().hex[:12]
+    _recent_clips[clip_id] = {"feats": feats, "checkpoint": checkpoint, "text": text}
+    while len(_recent_clips) > MAX_RECENT_CLIPS:
+        _recent_clips.popitem(last=False)
+    return clip_id
+
+
 def _result(text, timings, checkpoint, tr):
     conf = getattr(tr, "last_confidence", None)
-    return {"text": text, "timings": timings, "checkpoint": checkpoint,
-            "confidence": conf, "confidence_level": confidence_level(conf)}
+    source = getattr(tr, "last_source", "model")
+    learned_match = getattr(tr, "last_learned_match", None)
+    clip_id = _cache_clip(getattr(tr, "last_features", None), checkpoint, text)
+    conf_level = confidence_level(conf)
+    out = {
+        "text": text,
+        "timings": timings,
+        "checkpoint": checkpoint,
+        "confidence": conf,
+        "confidence_level": conf_level,
+        "source": source,
+    }
+    if learned_match is not None:
+        out["learned_match"] = learned_match
+    if clip_id is not None:
+        out["clip_id"] = clip_id
+    # Surface Cognee confusion-memory suggestion when the base model is not high-confidence
+    if source == "model" and text and conf_level != "high":
+        suggestion = _memory.suggest_from_confusion(text, checkpoint=checkpoint)
+        if suggestion is not None:
+            out["memory_suggestion"] = suggestion
+    return out
+
+
+def _call_translate_frames(tr, stack, fps: float = 15.0):
+    params = inspect.signature(tr.translate_frames).parameters
+    if "learner" in params:
+        return tr.translate_frames(stack, fps=fps, learner=_learner)
+    return tr.translate_frames(stack, fps=fps)
+
+
+def _call_translate_video(tr, tmp_path):
+    params = inspect.signature(tr.__call__).parameters
+    if "learner" in params:
+        return tr(tmp_path, learner=_learner)
+    return tr(tmp_path)
+
+
+async def _decode_uploaded_frames(frames: list[UploadFile]):
+    import cv2
+    import numpy as np
+    imgs = []
+    target_shape = None
+    for f in frames[:150]:
+        raw = await f.read()
+        if not raw:
+            continue
+        arr = np.frombuffer(raw, dtype=np.uint8)
+        bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        if bgr is None:
+            continue
+        rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+        if target_shape is None:
+            target_shape = (rgb.shape[1], rgb.shape[0])
+        elif (rgb.shape[1], rgb.shape[0]) != target_shape:
+            rgb = cv2.resize(rgb, target_shape)
+        imgs.append(rgb)
+    if len(imgs) < 4:
+        return None
+    return np.stack(imgs, axis=0)
 
 
 @app.get("/api/signs")
@@ -84,7 +163,71 @@ def signs_for_text(text: str = ""):
     return {"signs": match_signs(text[:500], get_lookup())}
 
 
+def touch_activity() -> None:
+    global _last_activity
+    _last_activity = time.monotonic()
+
+
+def unload_translators() -> list[str]:
+    """Free loaded PyTorch/MediaPipe weights from RAM/VRAM when idle."""
+    unloaded = list(_translators.keys())
+    if not unloaded and not _recent_clips:
+        return []
+    _translators.clear()
+    _recent_clips.clear()
+    gc.collect()
+    torch_mod = sys.modules.get("torch")
+    if torch_mod is not None:
+        try:
+            if getattr(torch_mod, "cuda", None) and torch_mod.cuda.is_available():
+                torch_mod.cuda.empty_cache()
+            mps = getattr(getattr(torch_mod, "backends", None), "mps", None)
+            if mps and mps.is_available() and hasattr(torch_mod, "mps") and hasattr(torch_mod.mps, "empty_cache"):
+                torch_mod.mps.empty_cache()
+        except Exception:
+            pass
+    return unloaded
+
+
+def check_idle_once(now: Optional[float] = None) -> dict:
+    """Unload ML models if idle past threshold; signal exit if idle-exit is configured."""
+    t = time.monotonic() if now is None else now
+    idle = t - _last_activity
+    result = {"idle_seconds": round(idle, 1), "unloaded": [], "exiting": False}
+    if _idle_unload_seconds > 0 and idle >= _idle_unload_seconds and _translators and not _rooms:
+        if _lock.acquire(blocking=False):
+            try:
+                unloaded = unload_translators()
+                if unloaded:
+                    print(f"[idle] Unloaded checkpoints {unloaded} after {idle:.0f}s idle", flush=True)
+                    result["unloaded"] = unloaded
+            finally:
+                _lock.release()
+    if _idle_exit_seconds > 0 and idle >= _idle_exit_seconds and not _rooms and not _lobby:
+        result["exiting"] = True
+    return result
+
+
+def _start_idle_watchdog() -> None:
+    if _idle_unload_seconds <= 0 and _idle_exit_seconds <= 0:
+        return
+
+    def _loop():
+        while True:
+            time.sleep(30)
+            res = check_idle_once()
+            if res["exiting"]:
+                print(f"[idle] Shutting down SmartASL server after {res['idle_seconds']}s idle", flush=True)
+                with _lock:
+                    unload_translators()
+                os.kill(os.getpid(), signal.SIGTERM)
+                return
+
+    threading.Thread(target=_loop, daemon=True, name="smartasl-idle-watchdog").start()
+
+
 def get_translator(ckpt: str) -> Translator:
+    touch_activity()
     if ckpt not in _translators:
         _translators[ckpt] = Translator(DEV, ckpt)
     return _translators[ckpt]
@@ -215,6 +358,57 @@ async def call_ws(ws: WebSocket, room: str):
             _rooms.pop(room, None)
 
 
+@app.get("/api/asr/status")
+def asr_status():
+    import asr as _asr
+    avail = _asr.is_available()
+    return {"available": avail, "engine": "tinyasr" if avail else None, "lang": "en"}
+
+
+@app.websocket("/ws/asr")
+async def asr_ws(ws: WebSocket, lang: str = "en"):
+    import json as _json
+    import asr as _asr
+    await ws.accept()
+    engine = _asr.get_engine()
+    if engine is None:
+        await ws.send_json({"type": "error", "message": "TinyASR unavailable"})
+        await ws.close(code=1011)
+        return
+    try:
+        sess = engine.new_session(lang=lang)
+    except Exception as exc:
+        await ws.send_json({"type": "error", "message": str(exc)})
+        await ws.close(code=1011)
+        return
+    await ws.send_json({"type": "ready", "engine": "tinyasr", "lang": lang})
+    try:
+        while True:
+            msg = await ws.receive()
+            if msg.get("type") == "websocket.disconnect":
+                break
+            if msg.get("bytes"):
+                ev = sess.push(msg["bytes"])
+                if ev["commit"] or ev["partial"] is not None or ev["eou"]:
+                    await ws.send_json({"type": "transcript", **ev})
+            elif msg.get("text"):
+                try:
+                    data = _json.loads(msg["text"])
+                except Exception:
+                    data = {}
+                if data.get("type") == "finish":
+                    ev = sess.finish()
+                    if ev["commit"] or ev["partial"] is not None or ev["eou"]:
+                        await ws.send_json({"type": "transcript", **ev})
+                    await ws.send_json({"type": "done"})
+                    await ws.close()
+                    break
+    except WebSocketDisconnect:
+        pass
+    finally:
+        sess.close()
+
+
 @app.get("/install/iphone.mobileconfig")
 def iphone_mobileconfig(request: Request):
     import base64
@@ -341,7 +535,173 @@ def ice_servers():
 
 @app.get("/api/health")
 def health():
-    return {"ok": True, "device": DEV, "default_checkpoint": _default_ckpt, "loaded": list(_translators.keys())}
+    summary = _learner.list_signs()
+    mem = _memory.status(learner_summary=summary)
+    return {
+        "ok": True,
+        "device": DEV,
+        "default_checkpoint": _default_ckpt,
+        "loaded": list(_translators.keys()),
+        "idle_seconds": round(max(0.0, time.monotonic() - _last_activity), 1),
+        "idle_unload_seconds": _idle_unload_seconds,
+        "idle_exit_seconds": _idle_exit_seconds,
+        "learned_signs": summary["total_signs"],
+        "learned_samples": summary["total_samples"],
+        "cognee_active": mem["cognee_active"],
+        "memory_events": mem["total_events"],
+    }
+
+
+@app.post("/api/unload")
+def api_unload():
+    with _lock:
+        unloaded = unload_translators()
+    return {"ok": True, "unloaded": unloaded}
+
+
+@app.get("/api/memory/status")
+def memory_status(checkpoint: Optional[str] = None):
+    return _memory.status(learner_summary=_learner.list_signs(checkpoint=checkpoint))
+
+
+@app.get("/api/memory/search")
+async def memory_search(q: str = "", checkpoint: Optional[str] = None):
+    return await _memory.search(query=q, checkpoint=checkpoint)
+
+
+@app.post("/api/memory/feedback")
+async def memory_feedback(request: Request):
+    body = await request.json()
+    prediction = (body.get("prediction") or "").strip()
+    if not prediction:
+        return JSONResponse({"error": "prediction is required"}, status_code=400)
+    ev = _memory.record_feedback(
+        prediction=prediction,
+        helpful=bool(body.get("helpful", True)),
+        checkpoint=body.get("checkpoint") or _default_ckpt,
+        note=body.get("note") or "",
+    )
+    _memory.schedule_background_sync(checkpoint=ev["checkpoint"])
+    return {"ok": True, "event": ev}
+
+
+@app.post("/api/memory/improve")
+async def memory_improve(checkpoint: Optional[str] = None):
+    return await _memory.sync_and_improve(run_improve=True, checkpoint=checkpoint)
+
+
+@app.get("/api/learned")
+def list_learned(checkpoint: Optional[str] = None):
+    return _learner.list_signs(checkpoint=checkpoint)
+
+
+@app.get("/api/learned/export")
+def export_learned(checkpoint: Optional[str] = None):
+    return _learner.export_training_metadata(checkpoint=checkpoint)
+
+
+@app.post("/api/learned/teach")
+async def teach_sign(
+    label: str = Form(...),
+    checkpoint: str = Form(default="nzsl"),
+    frames: Optional[list[UploadFile]] = File(default=None),
+    video: Optional[UploadFile] = File(default=None),
+):
+    if checkpoint not in ("nzsl", "asl", "base"):
+        return JSONResponse({"error": "invalid checkpoint"}, status_code=400)
+    clean_label = " ".join((label or "").strip().split())
+    if not clean_label:
+        return JSONResponse({"error": "enter the English word or phrase for this sign"}, status_code=400)
+
+    stack = None
+    tmp_path = None
+    if frames:
+        if len(frames) < 4:
+            return JSONResponse({"error": "recording too short — sign for at least 1 second"}, status_code=400)
+        stack = await _decode_uploaded_frames(frames)
+        if stack is None:
+            return JSONResponse({"error": "could not decode camera frames"}, status_code=400)
+    elif video is not None:
+        suffix = Path(video.filename or "clip.mp4").suffix or ".mp4"
+        data = await video.read()
+        if len(data) < 500:
+            return JSONResponse({"error": "recording too short"}, status_code=400)
+        with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
+            tmp.write(data)
+            tmp_path = Path(tmp.name)
+    else:
+        return JSONResponse({"error": "provide camera frames or a video file"}, status_code=400)
+
+    def _run_extract():
+        with _lock:
+            tr = get_translator(checkpoint)
+            rgb_stack = stack
+            cut_time = 0.0
+            if rgb_stack is None:
+                rgb_stack, cut_time = tr.extract_video_frames(tmp_path)
+            feats, timings, _ = tr.extract_features(rgb_stack, fps=15.0, cut_time=cut_time)
+            return feats, timings
+
+    try:
+        feats, timings = await asyncio.to_thread(_run_extract)
+        if feats is None:
+            return JSONResponse(
+                {"error": "no hands detected — keep your hands clearly in frame and try again"},
+                status_code=400,
+            )
+        rec = _learner.learn(label=clean_label, feats=feats, checkpoint=checkpoint, source="teach")
+        _memory.record_teach(rec)
+        _memory.schedule_background_sync(checkpoint=checkpoint)
+        return {"ok": True, "sample": rec, "timings": {k: round(v, 2) for k, v in timings.items()}}
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+
+
+@app.post("/api/learned/correct")
+async def correct_sign(request: Request):
+    """Save a recently translated clip under the user's corrected English label."""
+    body = await request.json()
+    clip_id = (body.get("clip_id") or "").strip()
+    label = " ".join((body.get("label") or "").strip().split())
+    if not clip_id or clip_id not in _recent_clips:
+        return JSONResponse({"error": "clip expired — please re-record using Teach Sign"}, status_code=404)
+    if not label:
+        return JSONResponse({"error": "label is required"}, status_code=400)
+    cached = _recent_clips[clip_id]
+    ckpt = (body.get("checkpoint") or cached["checkpoint"]).strip().lower()
+    try:
+        rec = _learner.learn(
+            label=label,
+            feats=cached["feats"],
+            checkpoint=ckpt,
+            source="correction",
+            original_prediction=cached.get("text"),
+        )
+        _memory.record_correction(rec, original_prediction=cached.get("text"))
+        _memory.schedule_background_sync(checkpoint=ckpt)
+        return {"ok": True, "sample": rec}
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+
+
+@app.delete("/api/learned/{sample_id}")
+def delete_learned_sample(sample_id: str):
+    if not _learner.delete_sample(sample_id):
+        return JSONResponse({"error": "sample not found"}, status_code=404)
+    return {"ok": True, "deleted": sample_id}
+
+
+@app.delete("/api/learned/label/{label:path}")
+def delete_learned_label(label: str, checkpoint: Optional[str] = None):
+    count = _learner.delete_label(label, checkpoint=checkpoint)
+    if count == 0:
+        return JSONResponse({"error": "sign not found"}, status_code=404)
+    return {"ok": True, "deleted_count": count, "label": label}
 
 
 @app.post("/api/translate")
@@ -358,11 +718,15 @@ async def translate(
     with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
         tmp.write(data)
         tmp_path = Path(tmp.name)
-    try:
+
+    def _run():
         with _lock:
             tr = get_translator(checkpoint)
-            text, timings = tr(tmp_path)
-        return _result(text, timings, checkpoint, tr)
+            text, timings = _call_translate_video(tr, tmp_path)
+            return _result(text, timings, checkpoint, tr)
+
+    try:
+        return await asyncio.to_thread(_run)
     except Exception as e:
         return JSONResponse({"error": str(e)}, status_code=500)
     finally:
@@ -374,36 +738,22 @@ async def translate_frames(
     frames: list[UploadFile] = File(...),
     checkpoint: str = Form(default="nzsl"),
 ):
-    import cv2
-    import numpy as np
     if checkpoint not in ("nzsl", "asl", "base"):
         return JSONResponse({"error": "invalid checkpoint"}, status_code=400)
     if len(frames) < 4:
         return JSONResponse({"error": "recording too short — sign for at least 1 second"}, status_code=400)
-    imgs = []
-    target_shape = None
-    for f in frames[:150]:
-        raw = await f.read()
-        if not raw:
-            continue
-        arr = np.frombuffer(raw, dtype=np.uint8)
-        bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
-        if bgr is None:
-            continue
-        rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
-        if target_shape is None:
-            target_shape = (rgb.shape[1], rgb.shape[0])
-        elif (rgb.shape[1], rgb.shape[0]) != target_shape:
-            rgb = cv2.resize(rgb, target_shape)
-        imgs.append(rgb)
-    if len(imgs) < 4:
+    stack = await _decode_uploaded_frames(frames)
+    if stack is None:
         return JSONResponse({"error": "could not decode camera frames"}, status_code=400)
-    try:
-        stack = np.stack(imgs, axis=0)
+
+    def _run():
         with _lock:
             tr = get_translator(checkpoint)
-            text, timings = tr.translate_frames(stack, fps=15.0)
-        return _result(text, timings, checkpoint, tr)
+            text, timings = _call_translate_frames(tr, stack, fps=15.0)
+            return _result(text, timings, checkpoint, tr)
+
+    try:
+        return await asyncio.to_thread(_run)
     except Exception as e:
         return JSONResponse({"error": str(e)}, status_code=500)
 
@@ -413,8 +763,17 @@ if __name__ == "__main__":
     p.add_argument("--checkpoint", default=_default_ckpt)
     p.add_argument("--host", default="0.0.0.0")
     p.add_argument("--port", type=int, default=8765)
+    p.add_argument("--idle-unload-seconds", type=float, default=_idle_unload_seconds,
+                   help="Unload ML weights after N idle seconds (0 = never, default 600)")
+    p.add_argument("--idle-exit-seconds", type=float, default=_idle_exit_seconds,
+                   help="Exit server after N idle seconds with no callers (0 = never)")
+    p.add_argument("--lazy", action="store_true", help="Do not preload ML weights until first request")
     a = p.parse_args()
     _default_ckpt = a.checkpoint
-    print(f"Preloading checkpoint '{a.checkpoint}' on {DEV}...", flush=True)
-    get_translator(a.checkpoint)
+    _idle_unload_seconds = a.idle_unload_seconds
+    _idle_exit_seconds = a.idle_exit_seconds
+    if not a.lazy:
+        print(f"Preloading checkpoint '{a.checkpoint}' on {DEV}...", flush=True)
+        get_translator(a.checkpoint)
+    _start_idle_watchdog()
     uvicorn.run(app, host=a.host, port=a.port)
