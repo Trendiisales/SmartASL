@@ -3,8 +3,13 @@
 Usage:
   tools/run_extract.sh --dataset asl --split si_train --limit 200
   tools/run_extract.sh --dataset nzsl --limit 300
+  tools/run_extract.sh --dataset asl --shard 0/3     # one of three parallel workers
+
+To extract every ASL clip with parallel workers, use tools/extract_all.py.
+A clip that cannot be processed gets a <example_id>.failed file, so it is not
+retried forever. Delete that file to try the clip again.
 """
-import argparse, json, subprocess, sys, tempfile, time
+import argparse, json, os, subprocess, sys, tempfile, time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -26,7 +31,7 @@ from dinov2_features import DINOEmbedder
 from kpe_mediapipe import video_holistic
 
 W = ROOT / "shubert-weights"
-DEV = "mps" if torch.backends.mps.is_available() else "cpu"
+DEV = "cuda" if torch.cuda.is_available() else ("mps" if torch.backends.mps.is_available() else "cpu")
 
 
 def extract_one(hand_emb, face_emb, video_path: Path, start=None, end=None):
@@ -64,8 +69,12 @@ def main():
     p.add_argument("--split", default="all", help="For asl: si_train, si_val, si_test, all")
     p.add_argument("--limit", type=int, default=0, help="0 = no limit")
     p.add_argument("--batch-max", type=int, default=0, help="Stop after N new clips (for OOM-safe looping)")
+    p.add_argument("--shard", default="0/1", help="i/n: only process every n-th clip, starting at i")
     p.add_argument("--device", default=DEV)
     a = p.parse_args()
+    shard, shards = (int(x) for x in a.shard.split("/"))
+    if not 0 <= shard < shards:
+        p.error("--shard must be i/n with 0 <= i < n")
 
     if a.dataset == "asl":
         base = ROOT / "fleurs-asl" / "fleurs-asl-v1"
@@ -81,9 +90,15 @@ def main():
 
     if a.limit > 0:
         rows = rows[: a.limit]
+    rows = rows[shard::shards]
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    todo = [r for r in rows if not (out_dir / f"{r['example_id']}.npz").exists()]
+    def mark_failed(row, reason):
+        (out_dir / f"{row['example_id']}.failed").write_text(reason + "\n")
+        print(f"  FAIL {row['example_id']}: {reason}", flush=True)
+
+    todo = [r for r in rows if not (out_dir / f"{r['example_id']}.npz").exists()
+            and not (out_dir / f"{r['example_id']}.failed").exists()]
     print(f"[{a.dataset}] total={len(rows)}, already_done={len(rows)-len(todo)}, todo={len(todo)}", flush=True)
     if not todo:
         return
@@ -99,17 +114,22 @@ def main():
         vid = base / "videos" / r["video_name"]
         if not vid.exists():
             fail += 1
+            mark_failed(r, f"video not found: {vid.name}")
             continue
         try:
             feats = extract_one(hand_emb, face_emb, vid, r.get("start_time_sec"), r.get("end_time_sec"))
             if feats is None:
                 fail += 1
+                mark_failed(r, "fewer than 3 frames")
                 continue
-            np.savez_compressed(out_dir / f"{r['example_id']}.npz", **feats)
+            # Write then rename, so an interrupted run never leaves a broken .npz behind.
+            tmp = out_dir / f".{r['example_id']}.tmp.npz"
+            np.savez_compressed(tmp, **feats)
+            os.replace(tmp, out_dir / f"{r['example_id']}.npz")
             ok += 1
         except Exception as e:
             fail += 1
-            print(f"  FAIL {r['example_id']}: {e}", flush=True)
+            mark_failed(r, f"{type(e).__name__}: {e}")
         if i % 10 == 0 or i == len(todo):
             elapsed = time.time() - t0
             rate = i / max(elapsed, 0.1)
